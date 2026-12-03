@@ -73,8 +73,9 @@ normal final drain.
 - Ordinary elastic jobs avoid tail launches. Free VRAM between the reserve and
   `max(floor, reserve/2)` is the drain band: no new leases, and after the
   scale-down delay one worker retires at a frame boundary. Below that, critical
-  pressure interrupts affected owned workers (SIGINT; Blender cancels the render
-  and the worker exits cleanly). Missing GPU memory telemetry or vendor
+  pressure interrupts affected owned workers (SIGINT; Blender cancels the render,
+  the worker reports `interrupted` and exits 1, which counts as cooperative only
+  after the supervisor's own signal). Missing GPU memory telemetry or vendor
   eligibility blocks launches at once and stops the job, interrupting owned
   workers, only after 10 s without recovery; actual hardware faults stop
   conservatively at once. Exact (`--gpu-worker-counts`) jobs still stop at once

@@ -220,9 +220,9 @@ def cooperative_exit(worker, returncode):
     """Whether an exit is an orderly end of an owned worker.
 
     Blender in background mode installs its own SIGINT handler: the first SIGINT
-    cancels the running render (the worker then publishes 'interrupted' and exits 0,
-    or exits 1 if the cancellation surfaced as an error) and a second one makes
-    Blender exit with status 2. Nonzero statuses count only after this supervisor
+    cancels the running render, the worker publishes 'interrupted' and Blender
+    exits 1 (observed natively in report 0003); a second SIGINT makes Blender
+    exit with status 2. Nonzero statuses count only after this supervisor
     signalled the worker, which it does only after publishing a stop request.
     """
     if returncode == 0:

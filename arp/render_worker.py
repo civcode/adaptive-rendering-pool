@@ -173,8 +173,9 @@ def main():
     stop_pending = [lambda: False]
 
     def interrupted(frame, token, detail):
-        """Blender's background SIGINT handler cancels the running render instead of
-        terminating Python. Discard the unpublished frame and exit cleanly (status 0)."""
+        """Blender's background SIGINT handler cancels the running render ({'CANCELLED'})
+        instead of terminating Python. Discard the unpublished frame and end the worker.
+        Natively (report 0003, Blender 4.5.17 HIP) the process then exits with status 1."""
         if not stop_pending[0]():
             return False
         if a.status:

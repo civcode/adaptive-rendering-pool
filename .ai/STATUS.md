@@ -1,16 +1,12 @@
-Turn holder: Coding Agent — handoff 0003 open (Tier 2, branch fix/phase-a)
+Turn holder: Chat AI — handoff 0003 reviewed and closed (Phase A native validation complete, Tier 2)
 
 # Current status
-- Repository civcode/adaptive-rendering-pool; workflow v1.5. `main` is unchanged at edaa226 (handoff 0002 closed); Phase A work is on `fix/phase-a` and merges into `main` only after report 0003.
-- Last known-good native state: code revision 86d2115f7171248d859fb779e31d527ea16e2ab6, wheel 0.1.0.dev0 SHA256 7f9421737278259c304825ca38f316426342d05f2767a7fa7a16eda56ef301f3 (reports 0001, 0002).
-- Milestone: Phase A fixes from the Chat AI code review. Implemented and host-tested by Chat AI (170 tests pass, wheel builds); native validation is [handoff 0003](handoffs/handoff-0003.md):
-  - `arp-watchdog` launch fix, live progress, owned-process scan, appended telemetry.
-  - Worker/host classification of Blender's SIGINT cancellation (native behaviour unverified).
-  - Timestamped `supervisor.log`, raw `cpu-samples.jsonl`.
-  - Human User decision 2026-12-03: default VRAM reserve 1024 MiB; effective reserve >= largest selected floor + 256 MiB drain band.
-  - 10 s grace before telemetry/eligibility loss interrupts and stops (launches block at once).
-  - Unconfirmed refusal release is a diagnostic when all frames validated.
+- Repository civcode/adaptive-rendering-pool; workflow v1.5; no open handoff. `fix/phase-a` validated by [report 0003](reports/report-0003.md) and ready to fast-forward into `main`; merge awaits Human User approval.
+- Last known-good native state: runtime commit 77962c9e574c16e5134d97d58adbf9e179f96546, wheel 0.1.0.dev0 SHA256 17da9a6cbb2832a51f21b6ba5e5364ac02206eb3aba5274651d3d530aff25f87 (report 0003). `fix/phase-a` adds only comment/doc corrections and this STATUS on top. Earlier baseline 86d2115 (reports 0001, 0002).
+- Report 0003: 170 tests in an installed venv; 120-frame synthetic render complete on HIP03/OptiX04/HIP07 (60/39/21 frames, peak workers 2/1/1) with reserve 1 GiB requested = effective; timestamped supervisor.log and cpu-samples.jsonl present; native SIGINT interrupt of one HIP worker: status `interrupted`, detail {'CANCELLED'}, exit 1, accepted without abnormal-exit stop; arp-watchdog completed one run (80/80, live progress) and one deadline stop cleanly. No owned processes left, no safety signals, no natural refusals or telemetry gaps.
+- Not natively verified: OptiX worker interrupt; 10 s telemetry/eligibility grace and unconfirmed-release handling (host tests only; inducing them is not allowed).
+- Phase A behaviour on `fix/phase-a`: default VRAM reserve 1024 MiB, effective >= largest selected floor + 256 MiB (Human User decision 2026-12-03); launches block on telemetry/eligibility loss, interrupt and stop after 10 s; unconfirmed refusal release is a diagnostic when all frames validated.
 - Defaults otherwise unchanged: policy v5, manifest arp-3, job schema 1; g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
-- Backlog (user-directed, not scheduled): reservation-based worker admission, [docs/proposals/reservation_admission.md](../docs/proposals/reservation_admission.md). Phase B cleanup and Phase C performance items from the review are not started.
-- Open decisions: none.
-- Next: read report 0003; merge `fix/phase-a` into `main` if validated; then Phase B/C.
+- Backlog (user-directed, not scheduled): reservation-based worker admission, [docs/proposals/reservation_admission.md](../docs/proposals/reservation_admission.md).
+- Open decisions: approve merging `fix/phase-a` into `main`.
+- Next: Phase B cleanup and Phase C low-risk performance items from the code review, on a new fix/ branch; check the OptiX interrupt path in the next native handoff.
