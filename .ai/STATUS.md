@@ -1,15 +1,14 @@
-Turn holder: Coding Agent — handoff 0005 open (Tier 2, branch fix/phase-c)
+Turn holder: Chat AI — handoff 0005 reviewed and closed (Phase C native validation, MiB check, denoising follow-up; Tier 2)
 
 # Current status
-- Repository civcode/adaptive-rendering-pool; workflow v1.5; [handoff 0005](handoffs/handoff-0005.md) open on `fix/phase-c`. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
-- Branches: `fix/phase-a` (Phase A, report 0003); `fix/phase-b` = Phase A + Phase B + throughput metrics (report 0004) + binary-MiB memory units (merged from `chat/vram-units` after report 0004); `fix/phase-c` = `fix/phase-b` + Phase C (background safety journal with cursor, single-read PNG validation, worker manifest written once, cached `amd-smi list`), host-tested (164 tests).
-- Last known-good native state: runtime commit b682dde526395d1f76d088029f2fdbb5186140a0, wheel SHA256 2c6cd8e9d0ee2bffbdf6cb846ca8385c4281f456f6524750df356033c76d58d9 ([report 0004](reports/report-0004.md)). The MiB unit change on top is host-tested only (160 tests).
-- Report 0004 throughput (120 synthetic frames, 640x360, 8 spp, 3 GPUs, 3 alternating runs each): wall FPS main 3.790 [3.782, 3.796], branch 3.818 [3.798, 3.826]; no measurable difference (as-shipped, reserve 512 vs 1024 MiB). Peak workers 2/1/1. Single descriptive 1,200-frame runs: branch 6.77 FPS, main 6.76 FPS, peak 2/2/2, all six workers warm by about 46 s; the CPU gate (80%) blocked a third HIP03 worker at about 87-91% host CPU.
-- Natively observed: OptiX interrupt (exit 1, status `interrupted`, {'CANCELLED'}); second stop signal sends the interrupt at once but HIP workers took 19 s and 36 s to exit on 2048-sample frames (Blender returns after in-flight GPU work). Manifest `throughput` matches the harness.
-- Consumer check: no showcase source uses removed ARP symbols; retired showcase campaign scripts mention `--approve-dedicated` as their own legacy arguments.
-- Memory units: all policy/CLI memory values are binary MiB for every vendor; amd-smi `--mem-usage` "MB" is bytes // 2**20 (AMD SMI CLI source). AMD floors are about 25 MB stricter than before. Not yet checked against the workstation's amd-smi 27.1.
-- Not natively verified: 10 s telemetry/eligibility grace and unconfirmed-release handling (host tests only; inducing them is not allowed).
+- Repository civcode/adaptive-rendering-pool; workflow v1.5; no open handoff. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
+- Branch chain: `fix/phase-a` (report 0003) -> `fix/phase-b` (report 0004, plus MiB units) -> `fix/phase-c` (report 0005). `fix/phase-c` holds all validated work.
+- Last known-good native state: runtime commit 56b01b0f2f38cf5429c8b8773234511c85e2826d, wheel SHA256 38e0b5ae10931548711de6ba0913c38325309d52ae4c0d89ab96cac11662a57a ([report 0005](reports/report-0005.md)); the agent's harness fix on top is host-tested (165 tests).
+- Report 0005, 1,200 synthetic frames (640x360, 8 spp, denoise on), 3 alternating runs each: external FPS phase-b 6.768 [6.739, 6.770], phase-c 6.845 [6.841, 6.851] (+1.1%, ranges separate; as-shipped, includes MiB change); host CPU no measurable difference (~77%); peak 2/2/2 workers, no third worker (CPU gate).
+- Memory units confirmed natively (amd-smi 27.1): amd-smi `--mem-usage` "MB" = sysfs bytes // 2**20; `amd-smi process` vram_mem is `{value, unit: "B"}`. All floors 536,870,912 B; reserve 1,073,741,824 B.
+- Denoising: the synthetic scene uses OpenImageDenoise with `denoising_use_gpu=False`; the ARP worker never sets the denoising device. Single-GPU, one-worker runs: denoise off 9.3 (HIP03) / 9.9 (OptiX04) FPS at about 1 busy core; denoise on 2.4 / 2.4 FPS at about 5 busy cores. Indicates CPU denoising on both backends (indirect evidence, single runs). This is the dominant CPU cost and likely why the CPU gate limits workers.
+- Not natively verified: 10 s telemetry/eligibility grace and unconfirmed-release handling (host tests only).
 - Defaults: policy v5, manifest arp-3, job schema 1; VRAM reserve 1024 MiB (effective >= floor + 256 MiB); g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
-- Backlog: reservation-based worker admission ([proposal](../docs/proposals/reservation_admission.md)); validating frames off the dispatch thread (deferred from Phase C); merging NVIDIA queries / NVML; parallel input hashing.
-- Open decisions: when to merge the fix/ branches into `main`.
-- Next: read report 0005 (Phase C validation, amd-smi vs sysfs unit check, phase-b vs phase-c comparison).
+- Backlog: reservation-based worker admission ([proposal](../docs/proposals/reservation_admission.md)); validating frames off the dispatch thread; merging NVIDIA queries / NVML; parallel input hashing.
+- Open decisions: how ARP should handle the denoising device (scene setting, force GPU, or a job option); when to merge the fix/ branches into `main`.
+- Next: Human User decision on denoising; then implement on a new fix/ branch and validate GPU denoising on RDNA4 (R9700) and RTX natively.
