@@ -76,13 +76,38 @@ class EligibilityTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
+    @staticmethod
+    def amd_smi(listings, metric):
+        """Fake amd-smi: `list` pops the next listing; counts calls per subcommand."""
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args[1])
+            out = listings.pop(0) if args[1] == 'list' else metric
+            return type('R', (), {'stdout': out})()
+        return run, calls
+
     def test_amd_smi_mb_label_is_parsed_as_mib(self):
         listing = '[{"gpu": 0, "bdf": "0000:03:00.0", "market_name": "R9700"}]'
         metric = '{"gpu_data": [{"gpu": 0, "mem_usage": {"free_vram": {"value": 30000, "unit": "MB"}}}]}'
-        outputs = iter((listing, metric))
-        run = lambda *a, **k: type('R', (), {'stdout': next(outputs)})()
+        run, _ = self.amd_smi([listing], metric)
         row, = rs.amd_measurements(run)
         self.assertEqual((row['free_mib'], row['unit']), (30000, 'MiB'))
+
+    def test_amd_listing_is_cached_and_relisted_for_unknown_indexes(self):
+        one = '[{"gpu": 0, "bdf": "0000:03:00.0"}]'
+        two = '[{"gpu": 0, "bdf": "0000:03:00.0"}, {"gpu": 1, "bdf": "0000:07:00.0"}]'
+        gpu = '{"gpu": %d, "mem_usage": {"free_vram": {"value": 100, "unit": "MB"}}}'
+        cache = rs.AmdListing()
+        run, calls = self.amd_smi([one], '{"gpu_data": [%s]}' % (gpu % 0))
+        for _ in range(3):
+            self.assertEqual(len(rs.amd_measurements(run, listing=cache)), 1)
+        self.assertEqual(calls.count('list'), 1)          # listed once, metric every time
+        self.assertEqual(calls.count('metric'), 3)
+        run, calls = self.amd_smi([two], '{"gpu_data": [%s, %s]}' % (gpu % 0, gpu % 1))
+        rows = rs.amd_measurements(run, listing=cache)    # unknown index 1: re-list once
+        self.assertEqual([r['bdf'] for r in rows], ['0000:03:00.0', '0000:07:00.0'])
+        self.assertEqual(calls.count('list'), 1)
 
     def test_frame_range_parsing(self):
         self.assertEqual(rs.parse_frames('1-3,7,5-6'), [1, 2, 3, 5, 6, 7])

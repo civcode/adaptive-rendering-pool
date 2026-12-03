@@ -133,8 +133,10 @@ def main():
     manifest = dict(worker=a.worker, scene=str(Path(bpy.data.filepath).resolve()), device=a.device, bdf=a.bdf,
                     backend=gpu['backend'], threads=a.threads, samples=a.samples,
                     resolution=[a.width, a.height], denoising=s.cycles.use_denoising,
-                    adaptive_sampling=s.cycles.use_adaptive_sampling, frames=[], preflight=gpu['preflight'],
+                    adaptive_sampling=s.cycles.use_adaptive_sampling, preflight=gpu['preflight'],
                     identity=a.identity, persistent_data=s.render.use_persistent_data)
+    # Written once: per-frame record files are authoritative and the supervisor
+    # never reads this file, so it is not rewritten after every frame.
     manifest_path = out/'worker-manifest.json'
     recorded = {}
     if manifest_path.exists():
@@ -161,7 +163,7 @@ def main():
         if not stop_requested():
             return False
         write_json(status, dict(worker=a.worker, state='interrupted', token=token, frame=frame,
-                                            detail=str(detail)[:500], rendered=len(manifest['frames'])))
+                                            detail=str(detail)[:500], rendered=len(recorded)))
         print('WORKER_INTERRUPTED', frame, flush=True)
         return True
 
@@ -211,8 +213,6 @@ def main():
                                identity=a.identity, sha256=digest(path), worker=a.worker, bdf=a.bdf,
                                backend=gpu['backend'], token=token)
         write_json(out/('record-%05d.json' % frame), recorded[frame])
-        manifest['frames'] = [recorded[k] for k in sorted(recorded)]
-        write_json(manifest_path, manifest)
         print('WORKER_FRAME', frame, 'seconds', round(seconds, 3), flush=True)
         return True
 
@@ -229,7 +229,7 @@ def main():
             continue
         seen = int(request['token'])
         if request.get('action') == 'stop':
-            write_json(status, dict(worker=a.worker, state='stopped', token=seen, rendered=len(manifest['frames'])))
+            write_json(status, dict(worker=a.worker, state='stopped', token=seen, rendered=len(recorded)))
             return
         manifest['preflight'] = batch_preflight()
         if not manifest['preflight']['passes']:
@@ -241,11 +241,11 @@ def main():
         write_json(status, dict(worker=a.worker, state='rendering', token=seen, frames=request.get('frames', []), max_threads=max_threads))
         for frame in parse_frames(','.join(str(f) for f in request.get('frames', []))):
             if stop_requested():
-                write_json(status, dict(worker=a.worker, state='stopped', token=seen, rendered=len(manifest['frames'])))
+                write_json(status, dict(worker=a.worker, state='stopped', token=seen, rendered=len(recorded)))
                 return
             if not render(frame, seen):
                 return
-        write_json(status, dict(worker=a.worker, state='idle', token=seen, rendered=len(manifest['frames']), max_threads=max_threads))
+        write_json(status, dict(worker=a.worker, state='idle', token=seen, rendered=len(recorded), max_threads=max_threads))
 
 if __name__ == '__main__':
     main()

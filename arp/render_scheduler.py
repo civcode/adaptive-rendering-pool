@@ -32,10 +32,35 @@ class Device:
                       raw.get('note', ''))
 
 
-def amd_measurements(run=subprocess.run):
+class AmdListing:
+    """Cache of `amd-smi list --json` (GPU index <-> PCI BDF) for one ARP session.
+
+    The listing is static while devices stay bound, so periodic probes reuse it
+    instead of starting another amd-smi process. A reading that names an index
+    missing from the cached listing re-lists once; `invalidate` forces a re-list.
+    Use one instance per probing thread.
+    """
+    def __init__(self):
+        self.rows = None
+
+    def get(self, run, **kwargs):
+        if self.rows is None:
+            self.rows = json.loads(run(['amd-smi', 'list', '--json'], **kwargs).stdout)
+        return self.rows
+
+    def invalidate(self):
+        self.rows = None
+
+
+def amd_measurements(run=subprocess.run, listing=None):
     """AMD devices with vendor-reported PCI identity and free memory."""
-    listing = json.loads(run(['amd-smi', 'list', '--json'], capture_output=True, text=True, timeout=120).stdout)
-    metric = json.loads(run(['amd-smi', 'metric', '--mem-usage', '--json'], capture_output=True, text=True, timeout=120).stdout)
+    cache = listing or AmdListing()
+    options = dict(capture_output=True, text=True, timeout=120)
+    metric = json.loads(run(['amd-smi', 'metric', '--mem-usage', '--json'], **options).stdout)
+    listing = cache.get(run, **options)
+    if {str(g['gpu']) for g in metric.get('gpu_data', [])} - {str(d['gpu']) for d in listing}:
+        cache.invalidate()
+        listing = cache.get(run, **options)
     free = {}
     for gpu in metric.get('gpu_data', []):
         usage = gpu.get('mem_usage', {})

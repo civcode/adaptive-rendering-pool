@@ -135,18 +135,24 @@ class CpuSampler:
 
 
 def png_verify(path, width, height, expected_sha=None):
-    """Fully decode PNG via Pillow in the host environment; fail closed."""
+    """Fully decode PNG via Pillow in the host environment; fail closed.
+
+    The file is read once; the hash, chunk CRC check and full decode all use
+    the same bytes, so they also describe exactly one version of the file.
+    """
+    from io import BytesIO
     from PIL import Image
     path = Path(path)
-    with Image.open(path) as im:
+    data = path.read_bytes()
+    value = hashlib.sha256(data).hexdigest()
+    if expected_sha is not None and value != expected_sha:
+        raise ValueError('image checksum mismatch: %s' % path)
+    with Image.open(BytesIO(data)) as im:
         if im.format != 'PNG' or im.size != (width, height):
             raise ValueError('wrong image format or dimensions: %s' % path)
         im.verify()
-    with Image.open(path) as im:
+    with Image.open(BytesIO(data)) as im:
         im.load()
-    value = digest(path)
-    if expected_sha is not None and value != expected_sha:
-        raise ValueError('image checksum mismatch: %s' % path)
     return value
 
 

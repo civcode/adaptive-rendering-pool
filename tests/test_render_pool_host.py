@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 from tests.policy_fixture import arguments, POLICY_PATH
@@ -242,3 +243,55 @@ class ThroughputSummaryTests(unittest.TestCase):
         t = throughput_summary([], [], 3.)
         self.assertEqual((t['validated_frames'], t['fps_render_phase'], t['launch_to_first_frame_seconds'],
                           t['devices']), (0, None, None, {}))
+
+
+class SafetyWatchTests(unittest.TestCase):
+    def watch(self, outputs):
+        from types import SimpleNamespace as NS
+        from arp.render_pool_host import SafetyWatch
+        calls, notes = [], []
+
+        def run(args):
+            calls.append(args)
+            out = outputs.pop(0)
+            return out if isinstance(out, NS) else NS(stdout=out, stderr='', returncode=0)
+        return SafetyWatch(lambda *v: notes.append(v), run=run, interval=0.), calls, notes
+
+    def drain(self, watch):
+        for _ in range(200):
+            watch._collect()
+            if watch.future is None:
+                return
+            time.sleep(.005)
+
+    def test_reads_in_background_from_the_last_cursor_and_latches_faults(self):
+        watch, calls, _ = self.watch(['ok\n-- cursor: s=1\n', '-- cursor: s=2\n',
+                                      'amdgpu 0000:03:00.0: GPU reset begin!\n-- cursor: s=3\n'])
+        try:
+            self.assertIsNone(watch.check([]))      # submits the first read; never blocks
+            self.drain(watch)
+            self.assertIn('--since', calls[0])
+            self.assertEqual(watch.cursor, 's=1')
+            self.assertIsNone(watch.check([]))
+            self.drain(watch)
+            self.assertEqual(calls[1][calls[1].index('--after-cursor') + 1], 's=1')
+            self.assertIsNone(watch.check([]))
+            self.drain(watch)
+            fault = watch.check([])
+            self.assertIn('GPU reset', fault)
+            self.assertEqual(watch.check([]), fault)  # latched
+        finally:
+            watch.close()
+
+    def test_unreadable_journal_is_reported_once_and_cursor_reset(self):
+        from types import SimpleNamespace as NS
+        bad = NS(stdout='', stderr='Failed to seek to cursor', returncode=1)
+        watch, calls, notes = self.watch(['-- cursor: s=9\n', bad, bad])
+        try:
+            for _ in range(3):
+                watch.check([])
+                self.drain(watch)
+            self.assertIsNone(watch.cursor)
+            self.assertEqual(len(notes), 1)
+        finally:
+            watch.close()

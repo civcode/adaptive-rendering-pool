@@ -20,12 +20,13 @@ For a direct single-device memory snapshot (not a rendering command):
 python -m arp.gpu_preflight --backend nvidia --bdf 0000:01:00.0 --min-free 512
 ```
 
-Replace the BDF and backend with the actual local device. `--min-free` in this low-level utility uses vendor units, not the public ARP MiB interface. It checks exact PCI identity and valid memory totals and exits nonzero when the requested free-memory threshold is not met. On NVIDIA, worker launch and batch checks also bind the expected GPU UUID and verify the actual Cycles device; see [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
+Replace the BDF and backend with the actual local device. `--min-free` in this low-level utility is MiB for both vendors, like the public ARP interface. It checks exact PCI identity and valid memory totals and exits nonzero when the requested free-memory threshold is not met. On NVIDIA, worker launch and batch checks also bind the expected GPU UUID and verify the actual Cycles device; see [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
 
 ## Boundaries
 
 - ARP preserves the inherited CPU affinity and accounts for external CPU load. It does not impose a CPU core split or stop external processes.
 - Active loss of reliable telemetry, true hardware faults and critical memory pressure are handled conservatively. Owned capacity failures have a distinct verified cooperative recovery path; never deliberately induce pressure on unrelated workloads.
+- Kernel-journal safety signals are read in a background thread every 5 s, continuing from the previous journal cursor, so a slow `journalctl` never delays frame dispatch. Device temperature alarms are still checked on every supervisor loop. A detected fault is latched and stops the run cooperatively.
 - The optional `arp-watchdog` command adds an explicitly selected cooperative runtime deadline. It projects progress from the session's `completions.jsonl`, reports only Blender processes started by its own supervisor, and appends one line per sample to `external-telemetry.jsonl`. Normal ARP has no global runtime deadline. It is not a GPU safety bypass.
 - No portability claim beyond the documented Linux and supported Blender/Cycles scope. Native validation is needed on new hardware; no guarantee of interference-free concurrency is made.
 

@@ -7,6 +7,7 @@ from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
+from functools import partial
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -62,16 +63,24 @@ def bounded_run(args, **kwargs):
     return subprocess.run(args, **kwargs)
 
 
-def probe_devices(policy, minimum, note):
-    """Fresh vendor inventory; failures exclude affected devices, never guess."""
+def probe_devices(policy, minimum, note, amd_listing=None):
+    """Fresh vendor inventory; failures exclude affected devices, never guess.
+
+    Free memory is always queried fresh; only the static AMD index listing may
+    come from `amd_listing` (see render_scheduler.AmdListing).
+    """
     measured = {}
     enabled_vendors = {d['vendor'] for d in policy['devices'] if d.get('enabled', True)}
-    for vendor, probe in (('amd', rs.amd_measurements), ('nvidia', rs.nvidia_measurements)):
+    probes = (('amd', lambda run: rs.amd_measurements(run, listing=amd_listing)),
+              ('nvidia', rs.nvidia_measurements))
+    for vendor, probe in probes:
         if vendor not in enabled_vendors:
             continue
         try:
             measured[vendor] = probe(bounded_run)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            if amd_listing is not None and vendor == 'amd':
+                amd_listing.invalidate()
             note('PROBE_UNAVAILABLE', vendor, str(exc))
             measured[vendor] = []
     allowed, _ = rs.eligibility(policy, measured)
@@ -122,18 +131,62 @@ class SafetyWatch:
     """Best-effort read-only detection of explicit project safety-stop signals.
 
     Missing journal access is reported, not interpreted as proof of health.
+    The kernel journal is read in a background thread, so a slow `journalctl`
+    never stalls frame dispatch; each read continues from the previous cursor
+    instead of re-reading the whole session. A detected fault is latched.
     """
     fault = re.compile(
         r'(?:amdgpu|NVRM|GPU|VRAM|GFX|PCIe).{0,180}'
         r'(?:GPU reset|resetting GPU|thermal shutdown|critical temperature|'
         r'uncorrectable (?:memory|ECC|hardware)|fatal hardware error)'
         r'|NVRM:.*\bXid\b|(?:I/O error|Buffer I/O error|blk_update_request: I/O error)', re.I)
+    CURSOR = '-- cursor: '
 
-    def __init__(self, note):
+    def __init__(self, note, run=None, interval=5., timeout=10.):
         self.started = int(time.time())
         self.note = note
-        self.last = 0.
+        self.run = run or (lambda args: subprocess.run(args, capture_output=True, text=True,
+                                                       timeout=timeout))
+        self.interval = interval
+        self.last = -1e9
         self.warned = False
+        self.cursor = None
+        self.found = None
+        self.future = None
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-safety-journal')
+
+    def _read_journal(self):
+        args = ['journalctl', '-k', '--no-pager', '-o', 'cat', '--show-cursor']
+        args += ['--after-cursor', self.cursor] if self.cursor else ['--since', '@%d' % self.started]
+        result = self.run(args)
+        if result.stderr.strip() and 'permission' in result.stderr.lower():
+            raise RuntimeError(result.stderr.strip())
+        if result.returncode and result.stderr.strip():
+            # For example an unusable cursor: re-read from the session start next time.
+            self.cursor = None
+            raise RuntimeError('journalctl exit %d: %s' % (result.returncode, result.stderr.strip()))
+        cursor, hit = None, None
+        for line in result.stdout.splitlines():
+            if line.startswith(self.CURSOR):
+                cursor = line[len(self.CURSOR):].strip()
+            elif hit is None and self.fault.search(line):
+                hit = line
+        return hit, cursor
+
+    def _collect(self):
+        if self.future is None or not self.future.done():
+            return
+        try:
+            hit, cursor = self.future.result()
+            if cursor:
+                self.cursor = cursor
+            if hit and self.found is None:
+                self.found = hit
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if not self.warned:
+                self.note('SAFETY_MONITOR_LIMIT', str(exc))
+                self.warned = True
+        self.future = None
 
     def check(self, devices):
         for d in devices:
@@ -146,23 +199,19 @@ class SafetyWatch:
                         return 'critical temperature alarm: ' + str(alarm)
                 except OSError:
                     pass
+        self._collect()
+        if self.found:
+            return self.found
         now = time.monotonic()
-        if now - self.last < 5:
-            return None
-        self.last = now
-        try:
-            result = bounded_run(['journalctl', '-k', '--since', '@%d' % self.started,
-                                  '--no-pager', '-o', 'cat'], capture_output=True, text=True)
-            if result.stderr.strip() and 'permission' in result.stderr.lower():
-                raise RuntimeError(result.stderr.strip())
-            for line in result.stdout.splitlines():
-                if self.fault.search(line):
-                    return line
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            if not self.warned:
-                self.note('SAFETY_MONITOR_LIMIT', str(exc))
-                self.warned = True
+        if self.future is None and now - self.last >= self.interval:
+            self.last = now
+            self.future = self.executor.submit(self._read_journal)
         return None
+
+    def close(self):
+        """Wait for an in-flight journal read (bounded by its timeout) and stop the thread."""
+        self.executor.shutdown(wait=True, cancel_futures=True)
+        self._collect()
 
 
 @dataclass
@@ -401,7 +450,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     ppid_probe = ppid_probe or os.getppid
     vram_probe = vram_probe or hip_free_bytes
     admission = admission or configured_admission(opts, policy)
-    process_probe = process_probe or process_vram_snapshot
+    if probe is probe_devices:
+        probe = partial(probe_devices, amd_listing=rs.AmdListing())
+    process_probe = process_probe or partial(process_vram_snapshot, listing=rs.AmdListing())
     nv = admission.optional_devices
     nv_executor = ThreadPoolExecutor(max_workers=1) if nv else None
     nv_future, nv_data, nv_last, nv_sampled = None, None, -1e9, not nv
@@ -1029,6 +1080,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 raise RuntimeError('cooperative cleanup incomplete: ' + '; '.join(cleanup_errors))
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
+            if hasattr(safety, 'close'):
+                safety.close()
             if nv_executor:
                 nv_executor.shutdown(wait=True, cancel_futures=True)
             if memory_executor is not None:

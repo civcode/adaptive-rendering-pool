@@ -73,13 +73,24 @@ def parse_process_memory(listing, data):
     return result
 
 
-def process_vram_snapshot(run=subprocess.run):
+def process_vram_snapshot(run=subprocess.run, listing=None):
+    """BDF -> PID -> bytes from `amd-smi process`, or None on any failure.
+
+    With an `AmdListing`, the GPU index listing is reused across calls and
+    re-listed once when the process report names an unknown index.
+    """
+    from arp.render_scheduler import AmdListing
+    cache = listing or AmdListing()
+    options = dict(capture_output=True, text=True, timeout=3, check=True)
     try:
-        def query(*args):
-            return json.loads(run(['amd-smi', *args, '--json'], capture_output=True,
-                                  text=True, timeout=3, check=True).stdout)
-        return parse_process_memory(query('list'), query('process'))
+        processes = json.loads(run(['amd-smi', 'process', '--json'], **options).stdout)
+        try:
+            return parse_process_memory(cache.get(run, **options), processes)
+        except KeyError:
+            cache.invalidate()
+            return parse_process_memory(cache.get(run, **options), processes)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        cache.invalidate()
         return None
 
 

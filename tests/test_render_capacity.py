@@ -48,6 +48,33 @@ class CapacityTests(unittest.TestCase):
                                          **owned, returncode=0))
 
 
+class CachedProcessSnapshotTests(unittest.TestCase):
+    def test_listing_reused_and_failures_drop_the_cache(self):
+        import subprocess
+        from arp.render_capacity import process_vram_snapshot
+        from arp.render_scheduler import AmdListing
+        listing = '[{"gpu": 0, "bdf": "0000:03:00.0"}]'
+        process = ('[{"gpu": 0, "process_list": [{"process_info": {"pid": 42, '
+                   '"memory_usage": {"vram_mem": {"value": 1048576, "unit": "B"}}}}]}]')
+        calls, state = [], {'fail': False}
+
+        def run(args, **kwargs):
+            calls.append(args[1])
+            if state['fail']:
+                raise subprocess.TimeoutExpired(args, 3)
+            return type('R', (), {'stdout': listing if args[1] == 'list' else process})()
+        cache = AmdListing()
+        for _ in range(3):
+            self.assertEqual(process_vram_snapshot(run, listing=cache), {'0000:03:00.0': {42: 2**20}})
+        self.assertEqual((calls.count('list'), calls.count('process')), (1, 3))
+        state['fail'] = True
+        self.assertIsNone(process_vram_snapshot(run, listing=cache))
+        self.assertIsNone(cache.rows)                     # re-list after a failure
+        state['fail'] = False
+        process_vram_snapshot(run, listing=cache)
+        self.assertEqual(calls.count('list'), 2)
+
+
 class InstalledAmdSmiSchemaTests(unittest.TestCase):
     """Schema captured from the installed AMDSMI Tool 27.1.0 on the workstation."""
 
