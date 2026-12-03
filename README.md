@@ -61,6 +61,7 @@ CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant
 - [GPU discovery, preflight and safety](docs/gpu_rendering.md)
 - [Supported Blender dependencies](docs/arp_assets.md)
 - [NVIDIA identity and recovery](docs/nvidia_arp_telemetry.md)
+- [Denoising device and a dedicated HIP runtime](docs/denoising.md)
 - [Migration from the extracted baseline](docs/migration.md)
 
 ## Validation

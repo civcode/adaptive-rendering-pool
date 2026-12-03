@@ -100,6 +100,10 @@ def build_parser():
     render.add_argument('--height', type=int, help='output height in pixels (config default 720)')
     render.add_argument('--samples', type=int, help='Cycles samples (config default 2)')
     render.add_argument('--denoise', choices=['scene', 'on', 'off'], help='denoising setting (config default scene)')
+    render.add_argument('--denoise-device', choices=['scene', 'gpu', 'cpu'],
+                        help='OpenImageDenoise device: gpu requests the render GPU, cpu forces the CPU, '
+                             'scene keeps the .blend setting (config default scene); Blender may still fall '
+                             'back to the CPU, see the manifest worker_runtime')
     render.add_argument('--output-fps', dest='fps', type=finite_float,
                         help='frame rate metadata, not rendering speed (default: 30)')
     pool = p.add_argument_group('device and worker constraints')
@@ -134,7 +138,7 @@ def build_parser():
 
 # Job keys mirror public CLI options with underscores. Application policy and
 # invocation controls (--config, --job-config, --dry-run, --help) remain CLI-only.
-JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise',
+JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise', 'denoise_device',
                'gpu_worker_limits', 'gpu_worker_counts'}
 JOB_INTEGERS = {'width', 'height', 'samples', 'threads_per_worker', 'min_host_available_ram_mib'}
 JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent',
@@ -264,6 +268,36 @@ def drain_band_reserve(a, policy):
     return max([a.worker_vram_reserve_bytes] + [f + DRAIN_BAND_BYTES for f in floors])
 
 
+def hip_runtime_library_dir(value):
+    """Optional workstation setting: a HIP runtime directory for HIP render workers only.
+
+    The directory is prepended to LD_LIBRARY_PATH of HIP workers and nothing else, so
+    Cycles and OpenImageDenoise in those workers load one consistent HIP runtime (for
+    example a dormant side-by-side ROCm 6.x runtime). It must contain the unversioned
+    `libamdhip64.so` link that Cycles loads, resolving to a real file.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or '\x00' in value or ':' in value:
+        raise ValueError('arp.hip_runtime_library_dir must be one absolute directory path')
+    path = Path(value)
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError('arp.hip_runtime_library_dir must be an existing absolute directory')
+    runtime = path / 'libamdhip64.so'
+    if not runtime.exists() or not runtime.resolve().is_file():
+        raise ValueError('arp.hip_runtime_library_dir must contain libamdhip64.so resolving to a file')
+    return str(path)
+
+
+def runtime_library_files(directory):
+    """Resolved HIP/HSA runtime files under a configured directory, for input fingerprints."""
+    if directory is None:
+        return ()
+    files = {(Path(directory) / name).resolve() for name in ('libamdhip64.so', 'libhsa-runtime64.so.1')
+             if (Path(directory) / name).exists()}
+    return tuple(sorted(files))
+
+
 def check_keys(section, allowed, label):
     unknown = set(section) - set(allowed)
     if unknown:
@@ -297,10 +331,12 @@ def resolve(a):
         raise ValueError('unsupported ARP configuration version; use arp --discover-devices to create a version 5 policy')
     check_keys(policy, {'policy_version', 'note', 'devices', 'arp', 'render', 'scheduling'}, 'top-level')
     arp, render, scheduling = (policy.get(k, {}) for k in ('arp', 'render', 'scheduling'))
-    check_keys(render, {'width', 'height', 'samples', 'denoise'}, 'render')
+    check_keys(render, {'width', 'height', 'samples', 'denoise', 'denoise_device'}, 'render')
     check_keys(arp, {'threads_per_worker', 'max_workers_per_gpu', 'cpu_admission_threshold_percent', 'note',
                      'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds', 'gpu_recovery_cooldown_seconds',
-                     'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib'}, 'arp')
+                     'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib',
+                     'hip_runtime_library_dir'}, 'arp')
+    a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
         check_keys(raw, {'name', 'bdf', 'backend', 'vendor', 'min_free_mib', 'enabled', 'note'}, 'device')
@@ -347,6 +383,7 @@ def resolve(a):
     a.min_free = 512  # Mandatory lower bound; individual device floors may be higher.
     defaults = dict(width=render.get('width', 1280), height=render.get('height', 720),
                     samples=render.get('samples', 2), denoise=render.get('denoise', 'scene'),
+                    denoise_device=render.get('denoise_device', 'scene'),
                     min_host_free_mib=arp.get('min_host_available_ram_mib', 4096),
                     worker_vram_reserve_bytes=arp.get('gpu_vram_reserve_bytes', DEFAULT_RESERVE_BYTES),
                     estimate_bytes=arp.get('worker_vram_estimate_bytes', 0),
@@ -378,6 +415,8 @@ def resolve(a):
                 raise ValueError(key.replace('_', '-') + f' must be an integer >= {minimum}')
     if any(v not in ('scene', 'on', 'off') for v in (a.denoise, defaults['denoise'])):
         raise ValueError('denoise must be scene, on or off')
+    if any(v not in ('scene', 'gpu', 'cpu') for v in (a.denoise_device, defaults['denoise_device'])):
+        raise ValueError('denoise-device must be scene, gpu or cpu')
     for key, low, high, inclusive in (
             ('cpu_admission_threshold', 0, 100, False),
             ('poll', 0, 1, False), ('device_poll', 0, 2, False),

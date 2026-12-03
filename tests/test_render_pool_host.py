@@ -1,4 +1,6 @@
 """ARP CLI resolution, cadence and per-user lock tests."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -295,3 +297,54 @@ class SafetyWatchTests(unittest.TestCase):
             self.assertEqual(len(notes), 1)
         finally:
             watch.close()
+
+
+class DenoiseAndRuntimeOptionTests(unittest.TestCase):
+    def test_denoise_device_from_cli_job_and_policy(self):
+        from tests.policy_fixture import arguments
+        base = ['--scene', 'x.blend', '--output-dir', 'x', '--frames', '1-8']
+        self.assertEqual(arguments(base)[0].denoise_device, 'scene')
+        self.assertEqual(arguments(base + ['--denoise-device', 'gpu'])[0].denoise_device, 'gpu')
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)/'job.json'
+            job.write_text(json.dumps(dict(denoise_device='cpu')))
+            self.assertEqual(arguments(base + ['--job-config', str(job)])[0].denoise_device, 'cpu')
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            arguments(base + ['--denoise-device', 'optix'])
+
+    def test_hip_runtime_directory_validation(self):
+        from arp.arp_cli import hip_runtime_library_dir, runtime_library_files
+        self.assertIsNone(hip_runtime_library_dir(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            for bad in ('relative/lib', str(lib) + ':/other', str(lib)):
+                with self.assertRaises(ValueError):
+                    hip_runtime_library_dir(bad)        # last one: no libamdhip64.so yet
+            (lib/'libamdhip64.so.6.4.60404').write_bytes(b'x')
+            (lib/'libamdhip64.so.6').symlink_to('libamdhip64.so.6.4.60404')
+            (lib/'libamdhip64.so').symlink_to('libamdhip64.so.6')
+            (lib/'libhsa-runtime64.so.1.15').write_bytes(b'y')
+            (lib/'libhsa-runtime64.so.1').symlink_to('libhsa-runtime64.so.1.15')
+            self.assertEqual(hip_runtime_library_dir(str(lib)), str(lib))
+            self.assertEqual([p.name for p in runtime_library_files(str(lib))],
+                             ['libamdhip64.so.6.4.60404', 'libhsa-runtime64.so.1.15'])
+
+    def test_worker_environment_only_changes_hip_workers(self):
+        from types import SimpleNamespace as NS
+        from arp.render_pool_host import worker_env, worker_command
+        from arp.render_scheduler import Device
+        hip = Device('R9700', '0000:03:00.0', 'HIP', 'amd', 512)
+        optix = Device('RTX', '0000:04:00.0', 'OPTIX', 'nvidia', 512)
+        base = {'PATH': '/usr/bin', 'LD_LIBRARY_PATH': '/existing'}
+        none = NS(hip_runtime_library_dir=None)
+        self.assertEqual(worker_env(none, hip, base), base)
+        configured = NS(hip_runtime_library_dir='/opt/arp-hip/lib')
+        self.assertEqual(worker_env(configured, hip, base)['LD_LIBRARY_PATH'], '/opt/arp-hip/lib:/existing')
+        self.assertEqual(worker_env(configured, hip, {'PATH': '/usr/bin'})['LD_LIBRARY_PATH'], '/opt/arp-hip/lib')
+        self.assertEqual(worker_env(configured, optix, base), base)
+        self.assertEqual(base['LD_LIBRARY_PATH'], '/existing')  # caller's mapping untouched
+        opts = NS(blender='blender', samples=2, width=8, height=8, denoise='on', denoise_device='gpu',
+                  persistent_data='on', poll=.1, worker_vram_reserve_bytes=2**30, min_free=512,
+                  estimate_bytes=0)
+        cmd = worker_command(opts, 'x.blend', hip, 6, 'id', Path('w'), 'w')
+        self.assertEqual(cmd[cmd.index('--denoise-device') + 1], 'gpu')

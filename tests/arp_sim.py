@@ -110,6 +110,10 @@ class SimProcess:
             self.frames[frame] = image
             self.rendered.append((self.key, frame))
             self.rendered_here += 1
+            if self.rendered_here == 1:
+                atomic_json(self.folder/'runtime.json', dict(
+                    worker=self.name, denoise_device='gpu', denoising_use_gpu=True,
+                    mapped_libraries=['/opt/sim/libamdhip64.so.6']))
         self.pending = []
 
     def poll(self):

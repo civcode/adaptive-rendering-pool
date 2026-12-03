@@ -43,6 +43,15 @@ class RefusalRecoveryTests(unittest.TestCase):
             return base + grown - self.h.resident_bytes(bdf)
         return free
 
+    def test_worker_runtime_reports_are_collected_into_the_summary(self):
+        ledger, s = self.h.run(opts(), self.base_free(), n=60)
+        self.assertIsNone(s['stop'])
+        runtime = s['worker_runtime']
+        self.assertTrue(runtime)
+        self.assertEqual({r['backend'] for r in runtime.values()}, {'HIP'})
+        self.assertTrue(all(r['mapped_libraries'] == ['/opt/sim/libamdhip64.so.6'] for r in runtime.values()))
+        self.assertEqual(set(runtime), {w.name for w in self.h.spawned if w.completed})
+
     def test_launch_capacity_refusal_recovers_and_completes(self):
         o = opts()
         self.h.knob = one_refusal(B, 'launch-preflight')

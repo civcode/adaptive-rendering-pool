@@ -329,7 +329,8 @@ def worker_command(opts, scene, device, threads, identity, directory, name):
            '--python', str(PACKAGE/'render_worker.py'), '--',
            '--device', device.backend.lower(), '--threads', str(threads),
            '--samples', str(opts.samples), '--width', str(opts.width), '--height', str(opts.height),
-           '--denoise', opts.denoise, '--persistent-data', opts.persistent_data,
+           '--denoise', opts.denoise, '--denoise-device', getattr(opts, 'denoise_device', 'scene'),
+           '--persistent-data', opts.persistent_data,
            '--output', str(directory), '--worker', name,
            '--identity', identity, '--parent-pid', str(os.getpid()),
            '--assignment', str(directory/'assignment.json'),
@@ -344,6 +345,18 @@ def worker_command(opts, scene, device, threads, identity, directory, name):
     return cmd
 
 
+def worker_env(opts, device, base=None):
+    """Environment of one worker: unchanged, except that HIP workers get the configured
+    HIP runtime directory first on LD_LIBRARY_PATH. The supervisor, NVIDIA workers and
+    every other process keep their environment."""
+    env = dict(os.environ if base is None else base)
+    directory = getattr(opts, 'hip_runtime_library_dir', None)
+    if directory and device.backend.upper() == 'HIP':
+        old = env.get('LD_LIBRARY_PATH')
+        env['LD_LIBRARY_PATH'] = directory + (':' + old if old else '')
+    return env
+
+
 def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
     name = key.replace(':', '').replace('.', '').replace('#', '-slot') + '-' + uuid.uuid4().hex[:12]
     directory = session / ('worker-' + name)
@@ -352,7 +365,7 @@ def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
     cmd = worker_command(opts, scene, device, max(1, threads), identity, directory, name)
     log = (directory/'render-log.txt').open('wb')
     try:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=worker_env(opts, device),
                                 pass_fds=lock_fd if isinstance(lock_fd, tuple) else (lock_fd,), start_new_session=True)
     except BaseException:
         log.close()
@@ -509,6 +522,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     cpu_samples_path = session/'cpu-samples.jsonl'
     completions_path = session/'completions.jsonl'
     completion_times = []
+    worker_runtime = {}
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
     metrics_context = None
@@ -587,6 +601,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         if not was_warmed and worker.completed:
             exact_deadline = time.monotonic() + admission.progress_timeout
             event('warm', worker, completed=worker.completed)
+
+    def record_runtime(worker):
+        # Written by the worker after its first frame: requested and effective denoise
+        # settings, and the HIP/HSA/OIDN libraries actually mapped into the process.
+        runtime = read_json(worker.directory/'runtime.json')
+        if isinstance(runtime, dict):
+            worker_runtime[worker.name] = dict(runtime, bdf=worker.device.bdf,
+                                               backend=worker.device.backend.upper())
 
     def slot_states():
         states = {}
@@ -702,6 +724,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         restarts[key] += 1
                         stop = stop or 'GPU worker exited before pool completion: ' + key
                     note('EXIT', key, rc, worker.reason, 'requeued', remaining)
+                    record_runtime(worker)
                     worker.log.close()
                     measured_workers.discard(worker.name)
                     launch_headroom.pop(worker.name, None)
@@ -1065,6 +1088,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                             continue
                         collect_owned(worker)
                         ledger.release(key)
+                        record_runtime(worker)
                         event('exit', worker, returncode=rc,
                               reason=worker.reason, completed=worker.completed)
                         if not cooperative_exit(worker, rc):
@@ -1121,6 +1145,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     elapsed = time.monotonic()-started
     return dict(stop=stop, elapsed_seconds=elapsed,
                 throughput=throughput_summary(completion_times, admission_events, elapsed),
+                worker_runtime=worker_runtime,
                 completed=len(ledger.done), exhausted=sorted(ledger.exhausted),
                 failures=dict(ledger.failures), worker_restarts=dict(restarts),
                 cpu_capacity=capacity, logical_cpus=logical_cpus,
@@ -1213,7 +1238,9 @@ def main(argv=None):
         raise SystemExit('Blender executable not found')
     opts.blender = str(Path(blender).resolve(strict=True))
     job_config = Path(opts.job_config) if getattr(opts, 'job_config', None) is not None else None
+    from arp.arp_cli import runtime_library_files
     fixed = (Path(opts.policy).absolute(), Path(opts.blender), *(PACKAGE/p for p in SOURCE_FILES),
+             *runtime_library_files(getattr(opts, 'hip_runtime_library_dir', None)),
              *((job_config,) if job_config is not None else ()))
     def require_fresh_output():
         if out.resolve() != out or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
@@ -1245,7 +1272,9 @@ def main(argv=None):
                          build_hash=discovery['build_hash'], discovered_files=len(discovery['discovered']),
                          supplemental_files=len(discovery['supplemental']), linked_libraries=len(discovery['libraries'])),
                      width=opts.width, height=opts.height,
-                     samples=opts.samples, denoise=opts.denoise, persistent_data=opts.persistent_data, fps=fps)
+                     samples=opts.samples, denoise=opts.denoise, denoise_device=opts.denoise_device,
+                     hip_runtime_library_dir=opts.hip_runtime_library_dir,
+                     persistent_data=opts.persistent_data, fps=fps)
     if opts.dry_run:
         return dry_run(opts, policy, effective, asset_seconds)
     # Fail before launching any render workers if PNG decoding support is absent.

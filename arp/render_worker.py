@@ -14,6 +14,7 @@ from arp.render_scheduler import parse_frames
 from arp.render_pool import digest
 from arp.render_capacity import CapacityUnavailable, is_capacity_reading, oom_kind
 from arp.render_nvidia_telemetry import MIB, query_inventory
+from arp.render_devices import mapped_runtime_libraries
 
 
 def png_size(path):
@@ -47,6 +48,7 @@ def configure(a, s):
     s.render.engine = 'CYCLES'; s.cycles.device = 'CPU'; s.cycles.samples = a.samples
     s.render.threads_mode = 'FIXED'; s.render.threads = a.threads
     if a.denoise != 'scene': s.cycles.use_denoising = (a.denoise == 'on')
+    if a.denoise_device != 'scene': s.cycles.denoising_use_gpu = (a.denoise_device == 'gpu')
     from arp.render_devices import select_device
 
     def preflight():
@@ -74,6 +76,7 @@ def main():
     p.add_argument('--threads', type=int, required=True); p.add_argument('--samples', type=int, required=True)
     p.add_argument('--width', type=int, required=True); p.add_argument('--height', type=int, required=True)
     p.add_argument('--denoise', choices=['scene', 'on', 'off'], default='scene')
+    p.add_argument('--denoise-device', choices=['scene', 'gpu', 'cpu'], default='scene')
     p.add_argument('--output', required=True)
     p.add_argument('--assignment', required=True); p.add_argument('--status', required=True)
     p.add_argument('--worker', required=True)
@@ -213,6 +216,14 @@ def main():
                                identity=a.identity, sha256=digest(path), worker=a.worker, bdf=a.bdf,
                                backend=gpu['backend'], token=token)
         write_json(out/('record-%05d.json' % frame), recorded[frame])
+        if len(recorded) == 1:
+            # After the first frame every lazily loaded device module (OIDN, HIP, CUDA) is mapped.
+            write_json(out/'runtime.json', dict(
+                worker=a.worker, denoise=a.denoise, denoise_device=a.denoise_device,
+                denoiser=s.cycles.denoiser, use_denoising=s.cycles.use_denoising,
+                denoising_use_gpu=s.cycles.denoising_use_gpu,
+                ld_library_path=os.environ.get('LD_LIBRARY_PATH'),
+                mapped_libraries=mapped_runtime_libraries()))
         print('WORKER_FRAME', frame, 'seconds', round(seconds, 3), flush=True)
         return True
 
