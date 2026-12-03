@@ -791,6 +791,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     if (verdict.action == 'retire' and trial_worker is not None
                             and trial_worker.name == verdict.worker and trial_worker.stop_at is None):
                         retire_worker(verdict.key)
+                    elif verdict.action in ('keep', 'inconclusive'):
+                        # The trial worker remains active: subsequent baselines must
+                        # exclude samples taken before this membership change.
+                        gain.membership_changed(time.monotonic(), worker=verdict.worker)
             if (not full_layout_reached
                     and admission.full_layout_warmed(slot_states())):
                 full_layout_reached = True

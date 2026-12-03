@@ -158,6 +158,17 @@ class MarginalGainLifecycleTests(unittest.TestCase):
         self.assertEqual(len(retired), 1)
         self.assertFalse(summary['failures'])
 
+    def test_kept_trial_does_not_contaminate_the_next_baseline(self):
+        result, _ = self.run_pool(options(), {A: 200., B: 200.})
+        measured = [v for v in result['verdicts']
+                    if v['detail'].get('after') and v['detail'].get('baseline')]
+        kept_pairs = [(prev, current) for prev, current in zip(measured, measured[1:])
+                      if prev['action'] in ('keep', 'inconclusive')]
+        self.assertTrue(kept_pairs, 'need consecutive measured trials after a retained worker')
+        for previous, current in kept_pairs:
+            self.assertGreaterEqual(current['detail']['baseline']['start'],
+                                    previous['detail']['after']['end'])
+
     def test_disabled_rule_adds_workers_without_trials(self):
         result, summary = self.run_pool(options(marginal_gain=None), {A: 8., B: 200.}, n=150)
         self.assertEqual(result, dict(enabled=False))
