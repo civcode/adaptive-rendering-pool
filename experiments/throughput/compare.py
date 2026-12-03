@@ -73,6 +73,9 @@ def run(args):
         durations.append(wall)
         records.append(dict(index=index, variant=name, wall_seconds=wall, exit_code=code, output=out.name))
         (archive / 'runs.json').write_text(json.dumps(records, indent=1))
+        # Never launch another hardware run after an abnormal or safety stop.
+        if code != 0:
+            break
     (archive / 'runs.json').write_text(json.dumps(records, indent=1))
     print(json.dumps(analyze_archive(archive), indent=1))
 
@@ -117,7 +120,11 @@ def analyze_archive(archive):
         if r.get('skipped') or r.get('interrupted'):
             runs.append(dict(r, valid=False))
             continue
-        m = measure(archive / r['output'], r['wall_seconds'])
+        try:
+            m = measure(archive / r['output'], r['wall_seconds'])
+        except (OSError, ValueError, KeyError) as exc:
+            runs.append(dict(r, valid=False, analysis_error=type(exc).__name__))
+            continue
         runs.append(dict(r, **m, valid=r['exit_code'] == 0 and m['complete']))
     summary = {}
     for name in sorted({r['variant'] for r in runs}):

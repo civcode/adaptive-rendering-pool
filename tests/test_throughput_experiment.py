@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'throughput_compare', Path(__file__).resolve().parents[1]/'experiments/throughput/compare.py')
@@ -53,6 +54,22 @@ class ThroughputHarnessTests(unittest.TestCase):
         self.assertEqual([r['valid'] for r in result['runs']], [True, True, False, False])
         self.assertEqual(result['summary']['main']['fps_external_wall'], dict(n=1, median=.5, min=.5, max=.5))
         self.assertEqual(result['summary']['branch']['fps_external_wall']['median'], 1.)
+
+    def test_stops_after_failed_run_even_without_manifest(self):
+        with tempfile.TemporaryDirectory() as root:
+            archive = Path(root) / 'comparison'
+            args = mock.Mock(archive=str(archive), variant=['a=arp-a', 'b=arp-b'],
+                             order='a,b', budget=100, policy='policy', job='job')
+            child = mock.Mock()
+            child.wait.return_value = 1
+            with mock.patch.object(c.subprocess, 'Popen', return_value=child) as popen:
+                c.run(args)
+            self.assertEqual(popen.call_count, 1)
+            records = json.loads((archive / 'runs.json').read_text())
+            self.assertEqual(len(records), 1)
+            analysis = json.loads((archive / 'analysis.json').read_text())
+            self.assertFalse(analysis['runs'][0]['valid'])
+            self.assertEqual(analysis['runs'][0]['analysis_error'], 'FileNotFoundError')
 
     def test_budget_and_child_environment(self):
         self.assertTrue(c.can_start(0., 100., []))
