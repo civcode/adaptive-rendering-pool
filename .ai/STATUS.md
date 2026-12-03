@@ -1,7 +1,7 @@
-Turn holder: Coding Agent — handoff 0006 open (Tier 2 study, branch fix/denoise)
+Turn holder: Coding Agent — handoff 0007 open (Tier 2 study, branch fix/denoise); handoff 0006 reviewed and closed
 
 # Current status
-- Repository civcode/adaptive-rendering-pool; workflow v1.5; [handoff 0006](handoffs/handoff-0006.md) open on `fix/denoise` (study: GPU denoising on HIP and OptiX). Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
+- Repository civcode/adaptive-rendering-pool; workflow v1.5; [handoff 0007](handoffs/handoff-0007.md) open on `fix/denoise` (study: why HIP GPU denoising falls back). Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
 - Branch chain: `fix/phase-a` (report 0003) -> `fix/phase-b` (report 0004, plus MiB units) -> `fix/phase-c` (report 0005). `fix/phase-c` holds all validated work; `fix/denoise` = `fix/phase-c` + study helper `experiments/denoise/scene_variant.py` (no runtime change).
 - Last known-good native state: runtime commit 56b01b0f2f38cf5429c8b8773234511c85e2826d, wheel SHA256 38e0b5ae10931548711de6ba0913c38325309d52ae4c0d89ab96cac11662a57a ([report 0005](reports/report-0005.md)); the agent's harness fix on top is host-tested (165 tests).
 - Report 0005, 1,200 synthetic frames (640x360, 8 spp, denoise on), 3 alternating runs each: external FPS phase-b 6.768 [6.739, 6.770], phase-c 6.845 [6.841, 6.851] (+1.1%, ranges separate; as-shipped, includes MiB change); host CPU no measurable difference (~77%); peak 2/2/2 workers, no third worker (CPU gate).
@@ -12,4 +12,6 @@ Turn holder: Coding Agent — handoff 0006 open (Tier 2 study, branch fix/denois
 - Backlog: reservation-based worker admission ([proposal](../docs/proposals/reservation_admission.md)); validating frames off the dispatch thread; merging NVIDIA queries / NVML; parallel input hashing.
 - Open decisions: how ARP should handle the denoising device (scene setting, force GPU, or a job option); when to merge the fix/ branches into `main`.
 - Human User direction 2026-12-03: find out whether HIP can denoise on the GPU; consider rendering without denoising and denoising afterwards on CUDA.
-- Next: read report 0006; then decide denoising-device handling and whether a CUDA denoise post-process is worth building.
+- [Report 0006](reports/report-0006.md): Blender 4.5.17 bundles OIDN 2.3.3; R9700s are gfx1201. With `denoising_use_gpu=True` (one worker, 120 synthetic frames): OptiX04 8.76 render FPS, ~1 busy core, ~113 MB more VRAM (CPU denoise: 2.46 FPS, ~5 cores); HIP03/HIP07 unchanged at ~2.41 FPS and ~5 cores (CPU fallback, no log message). OptiX GPU denoise costs about 13 ms/frame on this workload. Images match CPU-denoised output closely.
+- Hypothesis under test (handoff 0007): Blender disables OIDN for HIP when any unsupported HIP device is present; the AMD iGPU (likely RDNA 3.5, supported only from OIDN 2.4) would trigger that. Test hides it per process with HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES.
+- Next: read report 0007; then decide denoising-device handling (job option, per-worker HIP visibility) and whether a CUDA denoise post-process is still needed.
