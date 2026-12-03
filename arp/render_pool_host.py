@@ -177,6 +177,10 @@ class SafetyWatch:
     def _collect(self):
         if self.future is None or not self.future.done():
             return
+        if self.future.cancelled():
+            # A queued read cancelled by close(): nothing was read, nothing to report.
+            self.future = None
+            return
         try:
             hit, cursor = self.future.result()
             if cursor:

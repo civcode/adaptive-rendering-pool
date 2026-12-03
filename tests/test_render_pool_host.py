@@ -348,3 +348,15 @@ class DenoiseAndRuntimeOptionTests(unittest.TestCase):
                   estimate_bytes=0)
         cmd = worker_command(opts, 'x.blend', hip, 6, 'id', Path('w'), 'w')
         self.assertEqual(cmd[cmd.index('--denoise-device') + 1], 'gpu')
+
+
+class SafetyWatchCloseTests(unittest.TestCase):
+    def test_close_with_a_cancelled_queued_read_does_not_raise(self):
+        from concurrent.futures import Future
+        from arp.render_pool_host import SafetyWatch
+        watch = SafetyWatch(lambda *v: None, run=lambda args: None)
+        cancelled = Future()
+        cancelled.cancel()
+        watch.future = cancelled                    # report 0010: queued read cancelled at shutdown
+        watch.close()                               # must not raise CancelledError
+        self.assertIsNone(watch.future)

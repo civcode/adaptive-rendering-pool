@@ -96,6 +96,19 @@ normal final drain.
   `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
+- Marginal gain (`--worker-marginal-gain-percent`, policy `arp.marginal_gain_percent`,
+  default 10, 0 disables; disabled for exact counts): an extra worker on a GPU that
+  already has warm workers is a trial. ARP measures that GPU's throughput relative to
+  the other GPUs (rates from intervals between worker-side frame finish times, so
+  scene-cost changes cancel) in a clean window before the launch and after the new
+  worker's first two frames, with the standard error taken from the job's own frame
+  intervals. It keeps the worker if gain - 2 SE >= the threshold and retires it
+  (cooperatively, frames requeued) if gain + 2 SE < the threshold; otherwise it keeps
+  measuring up to `marginal_gain_window_frames` (default 8) x 6 frames and then caps
+  the GPU at its current count. Retired or capped GPUs get no further trials in that
+  job. No launches happen anywhere while a trial is open, a trial needs enough
+  unassigned frames to finish, and verdicts are listed in the manifest under
+  `worker_admission.marginal_gain`. Nothing is learned from earlier jobs.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
   the cooperative grace; a second signal sends the interrupt to owned workers
   at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its
