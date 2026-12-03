@@ -207,14 +207,15 @@ def main():
                 return False
             raise RuntimeError('render not finished')
         os.replace(temporary, path)
-        seconds = time.monotonic()-start
+        finished = time.monotonic()  # CLOCK_MONOTONIC, comparable with the supervisor
+        seconds = finished-start
         if not path.exists() or path.stat().st_size == 0: raise RuntimeError('frame %d produced no image' % frame)
         size = png_size(path)
         if size != (a.width, a.height): raise RuntimeError('frame %d resolution %s' % (frame, size))
         recorded[frame] = dict(frame_id=frame, status='rendered', path=str(path), seconds=round(seconds, 3),
                                width=size[0], height=size[1], decode_ok=True, device=a.device, threads=s.render.threads,
                                identity=a.identity, sha256=digest(path), worker=a.worker, bdf=a.bdf,
-                               backend=gpu['backend'], token=token)
+                               backend=gpu['backend'], token=token, finished_monotonic=finished)
         write_json(out/('record-%05d.json' % frame), recorded[frame])
         if len(recorded) == 1:
             # After the first frame every lazily loaded device module (OIDN, HIP, CUDA) is mapped.

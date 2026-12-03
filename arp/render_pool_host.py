@@ -25,6 +25,7 @@ import uuid
 from arp import render_scheduler as rs
 from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
 from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
+from arp.render_gain import MarginalGain
 from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
 from arp.render_capacity import process_vram_snapshot, capacity_refusal
 from arp.render_cpu_gate import CpuAdmissionGate
@@ -319,7 +320,8 @@ def admission_record(opts, admission):
                 scale_down_seconds=admission.down, cooldown_seconds=admission.cooldown,
                 poll_seconds=opts.poll, device_poll_seconds=opts.device_poll,
                 stop_grace_seconds=opts.stop_grace,
-                cpu_admission_threshold_percent=opts.cpu_admission_threshold)
+                cpu_admission_threshold_percent=opts.cpu_admission_threshold,
+                marginal_gain_config=getattr(opts, 'marginal_gain', None))
 
 
 def worker_command(opts, scene, device, threads, identity, directory, name):
@@ -453,6 +455,20 @@ def throughput_summary(completions, events, render_seconds):
         backends={b: dict(frames=n, fps_render_phase=rate(n, render_seconds)) for b, n in sorted(backends.items())})
 
 
+def frame_finish_monotonic(record, started, collected):
+    """Worker-side finish time of a validated frame, in CLOCK_MONOTONIC seconds.
+
+    Linux shares CLOCK_MONOTONIC across processes, so the supervisor's polling delay
+    does not blur frame timing. A missing stamp, or one before the pool started or
+    after collection, falls back to the supervisor's collection time.
+    """
+    value = record.get('finished_monotonic')
+    if (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            and started <= value <= collected + 1e-3):
+        return float(value)
+    return collected
+
+
 def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
              probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
              ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
@@ -523,6 +539,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     completions_path = session/'completions.jsonl'
     completion_times = []
     worker_runtime = {}
+    gain_config = getattr(opts, 'marginal_gain', None)
+    gain = MarginalGain(**gain_config) if gain_config and not admission.required else None
+    admission.gain = gain
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
     metrics_context = None
@@ -549,6 +568,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                        pid=worker.process.pid, backend=worker.device.backend.upper())
         admission_events.append(row)
         note('WORKER_ADMISSION', row)
+        if gain is not None and worker is not None and action in ('warm', 'drain', 'interrupt', 'exit'):
+            # Any change in who renders invalidates the throughput windows, except the
+            # trial worker warming up, which the trial itself waits for.
+            if not (action == 'warm' and gain.trial is not None and gain.trial.worker == worker.name):
+                gain.membership_changed(time.monotonic(), worker=worker.name)
 
     def nv_entry(bdf):
         if nv_data is None or not 0 <= time.monotonic()-nv_data['started'] <= 5:
@@ -595,6 +619,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 for frame in new:
                     row = ledger.done[frame]
                     completion_times.append((seconds, row['bdf'], worker.device.backend.upper()))
+                    if gain is not None:
+                        gain.completion(frame_finish_monotonic(row, started, started + seconds),
+                                        row['bdf'], worker.name)
                     f.write(json.dumps(dict(seconds=seconds, frame_id=frame,
                         bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
                         threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
@@ -745,6 +772,21 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     else:
                         ledger.release(key)
                         restarts[key] = 0
+            if gain is not None:
+                if gain.trial_open and not ledger.pending:
+                    gain.job_tail(time.monotonic())
+                    v = gain.verdicts[-1]
+                    event('marginal-gain', None, verdict=v.action, method=v.method, gain=None, noise=None,
+                          gpu=v.bdf, **v.detail)
+                verdict = gain.update(time.monotonic())
+                if verdict is not None:
+                    trial_worker = workers.get(verdict.key)
+                    event('marginal-gain', trial_worker if trial_worker and trial_worker.name == verdict.worker else None,
+                          verdict=verdict.action, method=verdict.method, gain=verdict.gain, noise=verdict.noise,
+                          gpu=verdict.bdf, **verdict.detail)
+                    if (verdict.action == 'retire' and trial_worker is not None
+                            and trial_worker.name == verdict.worker and trial_worker.stop_at is None):
+                        retire_worker(verdict.key)
             if (not full_layout_reached
                     and admission.full_layout_warmed(slot_states())):
                 full_layout_reached = True
@@ -994,8 +1036,20 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         launch_opts.estimate_bytes = admission.required_bytes(device.bdf)
                         if device.bdf in nv:
                             launch_opts.gpu_uuid = nv_uuids[device.bdf]
+                        sharing = sum(w.device.bdf == device.bdf and w.stop_at is None
+                                      for k, w in workers.items() if k != key)
                         workers[key] = launch(launch_opts, scene, key, device, cap, identity, session, lock_fd, note)
                         launch_headroom[workers[key].name] = free_before_launch
+                        if gain is not None:
+                            # All marginal-gain times are CLOCK_MONOTONIC seconds, like admission.decide.
+                            now_mono = time.monotonic()
+                            try:
+                                if sharing:
+                                    gain.start_trial(device.bdf, key, workers[key].name, sharing, now_mono)
+                                else:
+                                    gain.membership_changed(now_mono, worker=workers[key].name)
+                            except ValueError:
+                                gain.membership_changed(now_mono, worker=workers[key].name)
                         event('spawn', workers[key], threads=cap,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
                               free_before_launch_bytes=free_before_launch,
@@ -1169,6 +1223,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     final_required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
                     capacity_refusals=capacity_refusals, retry_after_free_bytes=admission.retry_after,
                     unconfirmed_refusal_pids=sorted('%s pid %d' % key for key in refused_pids),
+                    marginal_gain=(dict(enabled=True, min_gain=gain.min_gain, window_frames=gain.window_frames,
+                                        caps=dict(gain.cap),
+                                        verdicts=[dict(vars(v)) for v in gain.verdicts])
+                                   if gain is not None else dict(enabled=False)),
                     unconfirmed_releases=sorted(admission.await_release)))
 
 

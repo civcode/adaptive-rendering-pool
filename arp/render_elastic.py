@@ -106,6 +106,8 @@ class WorkerAdmission:
         self.retry_after = {}
         self.await_release = set()
         self.telemetry_grace = TELEMETRY_GRACE_SECONDS
+        # Optional render_gain.MarginalGain: extra workers on a GPU must add throughput.
+        self.gain = None
         self.lost_since = {'telemetry': {}, 'eligibility': {}}
 
     def _outage(self, kind, devices, now):
@@ -262,6 +264,12 @@ class WorkerAdmission:
         if not feasible and not live:
             return Decision(stop=('no GPU worker fits with required VRAM reserve' if self.optional_devices
                                   else 'no HIP worker fits with required VRAM reserve'))
+        if self.gain is not None and not self.required:
+            # One measurement at a time: no launch anywhere while a trial is open, and
+            # an extra worker only with a clean baseline and below the GPU's useful cap.
+            if self.gain.trial_open:
+                return Decision()
+            feasible = [b for b in feasible if self.gain.may_add(b, len(by_device[b]), now, pending)]
         # Avoid starting another persistent process for only a few tail frames,
         # unless an explicit exact constraint still needs startup frames.
         if not self.required and live and pending < 2 * (len(live) + 1):
