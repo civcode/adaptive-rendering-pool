@@ -1,14 +1,15 @@
-Turn holder: Coding Agent — handoff 0004 open (Tier 2, branch fix/phase-b)
+Turn holder: Chat AI — handoff 0004 reviewed and closed (Phase B native validation and throughput, Tier 2)
 
 # Current status
-- Repository civcode/adaptive-rendering-pool; workflow v1.5. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
-- Branches: `fix/phase-a` (Phase A fixes, validated by [report 0003](reports/report-0003.md)); `fix/phase-b` builds on it and carries [handoff 0004](handoffs/handoff-0004.md).
-- Last known-good native state: runtime commit 77962c9e574c16e5134d97d58adbf9e179f96546, wheel SHA256 17da9a6cbb2832a51f21b6ba5e5364ac02206eb3aba5274651d3d530aff25f87 (report 0003). Earlier baseline 86d2115 (reports 0001, 0002).
-- Milestone: Phase B cleanup and throughput metrics, implemented and host-tested by Chat AI (159 tests; 17 dead-code tests removed): manifest `throughput` section, dead code and the worker's non-pooled paths removed, constant `next_threads` dropped from FEEDBACK, second stop signal interrupts at once, status read once per loop, `min_free_mib` units documented, comparison harness `experiments/throughput/compare.py`.
-- Handoff 0004 also measures FPS of `main` against `fix/phase-b` (same workload, three alternating runs each) and checks the open OptiX interrupt case. Report 0003 single run: 120 frames in 31.11 s, about 3.86 FPS.
-- Not natively verified yet: 10 s telemetry/eligibility grace and unconfirmed-release handling (host tests only; inducing them is not allowed).
-- Phase A behaviour (on both fix branches): default VRAM reserve 1024 MiB, effective >= largest selected floor + 256 MiB; 10 s grace before telemetry/eligibility loss stops; unconfirmed refusal release is a diagnostic when all frames validated.
-- Defaults otherwise unchanged: policy v5, manifest arp-3, job schema 1; g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
-- Backlog: reservation-based worker admission ([proposal](../docs/proposals/reservation_admission.md)); Phase C low-risk performance items from the code review.
+- Repository civcode/adaptive-rendering-pool; workflow v1.5; no open handoff. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
+- Branches: `fix/phase-a` (Phase A, report 0003); `fix/phase-b` = Phase A + Phase B + throughput metrics (report 0004) + binary-MiB memory units (merged from `chat/vram-units` after report 0004).
+- Last known-good native state: runtime commit b682dde526395d1f76d088029f2fdbb5186140a0, wheel SHA256 2c6cd8e9d0ee2bffbdf6cb846ca8385c4281f456f6524750df356033c76d58d9 ([report 0004](reports/report-0004.md)). The MiB unit change on top is host-tested only (160 tests).
+- Report 0004 throughput (120 synthetic frames, 640x360, 8 spp, 3 GPUs, 3 alternating runs each): wall FPS main 3.790 [3.782, 3.796], branch 3.818 [3.798, 3.826]; no measurable difference (as-shipped, reserve 512 vs 1024 MiB). Peak workers 2/1/1. Single descriptive 1,200-frame runs: branch 6.77 FPS, main 6.76 FPS, peak 2/2/2, all six workers warm by about 46 s; the CPU gate (80%) blocked a third HIP03 worker at about 87-91% host CPU.
+- Natively observed: OptiX interrupt (exit 1, status `interrupted`, {'CANCELLED'}); second stop signal sends the interrupt at once but HIP workers took 19 s and 36 s to exit on 2048-sample frames (Blender returns after in-flight GPU work). Manifest `throughput` matches the harness.
+- Consumer check: no showcase source uses removed ARP symbols; retired showcase campaign scripts mention `--approve-dedicated` as their own legacy arguments.
+- Memory units: all policy/CLI memory values are binary MiB for every vendor; amd-smi `--mem-usage` "MB" is bytes // 2**20 (AMD SMI CLI source). AMD floors are about 25 MB stricter than before. Not yet checked against the workstation's amd-smi 27.1.
+- Not natively verified: 10 s telemetry/eligibility grace and unconfirmed-release handling (host tests only; inducing them is not allowed).
+- Defaults: policy v5, manifest arp-3, job schema 1; VRAM reserve 1024 MiB (effective >= floor + 256 MiB); g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
+- Backlog: reservation-based worker admission ([proposal](../docs/proposals/reservation_admission.md)); Phase C low-risk performance items.
 - Open decisions: when to merge the fix/ branches into `main`.
-- Next: read report 0004; then Phase C on a new fix/ branch.
+- Next: Phase C on a new fix/ branch from `fix/phase-b`; next native handoff includes the amd-smi vs sysfs unit check.

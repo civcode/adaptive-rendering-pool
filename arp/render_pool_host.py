@@ -571,7 +571,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
 
     def stop_signal(sig, _):
         # First SIGINT/SIGTERM: cooperative drain at frame boundaries. A second
-        # one skips the grace and interrupts owned workers now (still no SIGKILL).
+        # one skips the grace and sends the interrupt now (still no SIGKILL);
+        # Blender exits once its in-flight GPU work returns (report 0004).
         nonlocal stop, signals_received
         signals_received += 1
         stop = stop or 'signal %d' % sig

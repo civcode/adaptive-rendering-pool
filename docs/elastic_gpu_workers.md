@@ -97,8 +97,11 @@ normal final drain.
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
-  the cooperative grace; a second signal interrupts owned workers at once
-  (`URGENT_STOP`). Neither ever sends SIGKILL.
+  the cooperative grace; a second signal sends the interrupt to owned workers
+  at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its
+  in-flight GPU work before the cancelled render returns: in report 0004 HIP
+  workers exited 19 s and 36 s after the interrupt on 2048-sample frames. Neither
+  signal ever sends SIGKILL.
 
 ## Job JSON
 
