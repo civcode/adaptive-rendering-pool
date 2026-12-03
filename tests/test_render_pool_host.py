@@ -37,7 +37,7 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(a.cpu_admission_threshold, 80)
         self.assertEqual(admission_record(a, c)['cpu_admission_threshold_percent'], 80)
         self.assertEqual((c.estimate, c.reserve, c.up, c.down, c.cooldown),
-                         (0, 768*2**20, 5., 3., 30.))
+                         (0, 512*2**20, 5., 3., 30.))
         self.assertEqual((a.threads_per_worker, a.persistent_data),
                          (6, 'on'))
         self.assertEqual(a.min_host_free_mib, 4096)
@@ -174,7 +174,7 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
 
     LAYOUT = ['--scene', 'x.blend', '--frames', '1-120', '--output-dir', 'x',
               '--min-host-available-ram-mib', '4096', '--threads-per-worker', '12',
-              '--gpu-vram-reserve-mib', '488.28125',
+              '--gpu-vram-reserve-mib', '512',
               '--gpu-worker-limits', '0000:03:00.0=uncapped,0000:07:00.0=uncapped']
     POLICY = {'devices': [dict(name='gpu0', bdf='0000:03:00.0', backend='HIP', vendor='amd',
                                min_free_mib=512, enabled=True),
@@ -204,7 +204,7 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
         self.assertEqual(admission_record(a, c)['scale_up_seconds'], 2.)
         # The override changes cadence only: mode, layout, reserve and floors are unchanged.
         self.assertEqual(c.layout[A], None)
-        self.assertEqual(c.reserve, (512 + 256)*2**20)
+        self.assertEqual(c.reserve, 512*2**20)
 
     def test_zero_scale_up_is_accepted_and_still_serialised_by_calibration(self):
         a, _ = arguments(self.LAYOUT + ['--worker-scale-up-delay-seconds', '0'])

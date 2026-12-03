@@ -1,8 +1,8 @@
-"""Marginal-gain admission through the real supervisor loop with time-based simulated GPUs.
+"""GPU utilization admission through the real supervisor loop with simulated GPUs.
 
-Each simulated worker needs `frame_seconds` per frame; each simulated GPU completes
-at most `gpu_fps` frames per second in total. A GPU already saturated by one worker
-gains nothing from a second; an unsaturated GPU roughly doubles. No hardware.
+Each simulated worker needs `frame_seconds` per frame. The simulated amdgpu
+utilization of a GPU is min(100, live workers x per-worker share), so a GPU whose
+share is 100% is saturated by one worker. No hardware.
 """
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -19,7 +20,7 @@ from arp.render_pool import Ledger, atomic_json, digest
 from arp.render_pool_host import Worker, run_pool
 
 A, B = '0000:03:00.0', '0000:07:00.0'
-LAYOUT = {A: 3, B: 3}
+LAYOUT = {A: 6, B: 6}
 POLICY = {'devices': [dict(name=b, bdf=b, backend='HIP', vendor='amd', min_free_mib=512) for b in LAYOUT]}
 DEVICES = {b: (rs.Device.from_config(raw), {'free_mib': 30000, 'unit': 'MiB'})
            for b, raw in zip(LAYOUT, POLICY['devices'])}
@@ -95,23 +96,26 @@ def options(**over):
                         threads_per_worker=6, batch_frames=4, target_batch_seconds=.4, stop_grace=1.,
                         poll=.001, width=8, height=8, worker_scale_up_seconds=0.,
                         worker_scale_down_seconds=3., worker_cooldown_seconds=0.,
-                        marginal_gain=dict(min_gain=.10, window_frames=8))
+                        gpu_admission=dict(threshold=90., window=1.5))
     for k, v in over.items():
         setattr(o, k, v)
     return o
 
 
-class MarginalGainLifecycleTests(unittest.TestCase):
+class GpuGateLifecycleTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.spawned = []
 
-    def run_pool(self, o, gpu_fps, frame_seconds=.05, n=500, process_poll=.02):
+    def live(self, bdf):
+        return sum(w.device.bdf == bdf and w.process.returncode is None for w in self.spawned)
+
+    def run_pool(self, o, share, frame_seconds=.05, n=500, process_poll=.02):
         session = self.root/'session'
         session.mkdir()
-        gpus = {b: TimedGpu(fps) for b, fps in gpu_fps.items()}
+        gpus = {b: TimedGpu(1000.) for b in LAYOUT}
 
         def launch(opts, scene, key, device, threads, identity, session, lock_fd, note):
             name = f'w{len(self.spawned)}'
@@ -132,47 +136,40 @@ class MarginalGainLifecycleTests(unittest.TestCase):
         admission = WorkerAdmission(LAYOUT, 0, o.worker_vram_reserve_bytes, dict.fromkeys(LAYOUT, 512 << 20),
                                     up=0., down=3., cooldown=0.)
         ledger = Ledger(range(1, n + 1))
-        summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
-                           lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
-                           sampler=Sampler(), safety=Safety(), memory=lambda: 65536,
-                           vram_probe=lambda b: 30 << 30, process_probe=process_probe,
-                           process_poll=process_poll, admission=admission)
+        with patch('arp.render_pool_host.amd_busy_percent',
+                   side_effect=lambda bdf: min(100., self.live(bdf) * share[bdf])):
+            summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
+                               lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
+                               sampler=Sampler(), safety=Safety(), memory=lambda: 65536,
+                               vram_probe=lambda b: 30 << 30, process_probe=process_probe,
+                               process_poll=process_poll, admission=admission)
         self.assertIsNone(summary['stop'])
         self.assertEqual(len(ledger.done), n)
-        return summary['worker_admission']['marginal_gain'], summary
-
-    def test_saturated_gpu_keeps_one_worker_and_scaling_gpu_keeps_the_second(self):
-        # Workers need 50 ms per frame and idle briefly between batches, so one worker
-        # reaches somewhat under 20 fps (realistic rates keep supervisor overhead small).
-        # A: the GPU itself caps at 8 fps, so one worker saturates it. B: the GPU allows
-        # 200 fps, so a second worker adds about as much as the first.
-        result, summary = self.run_pool(options(), {A: 8., B: 200.})
-        second = {v['bdf']: v for v in result['verdicts'] if v['detail'].get('workers_before') == 1}
-        self.assertEqual(second[A]['action'], 'retire')
-        self.assertEqual(second[B]['action'], 'keep')
-        self.assertEqual(result['caps'].get(A), 1)
-        self.assertLess(second[A]['gain'], .1)
-        self.assertGreater(second[B]['gain'], .5)
-        retired = [e for e in summary['worker_admission']['events']
-                   if e['action'] == 'exit' and e['bdf'] == A and e['reason'] == 'resource release']
-        self.assertEqual(len(retired), 1)
         self.assertFalse(summary['failures'])
+        return summary['worker_admission']
 
-    def test_kept_trial_does_not_contaminate_the_next_baseline(self):
-        result, _ = self.run_pool(options(), {A: 200., B: 200.})
-        measured = [v for v in result['verdicts']
-                    if v['detail'].get('after') and v['detail'].get('baseline')]
-        kept_pairs = [(prev, current) for prev, current in zip(measured, measured[1:])
-                      if prev['action'] in ('keep', 'inconclusive')]
-        self.assertTrue(kept_pairs, 'need consecutive measured trials after a retained worker')
-        for previous, current in kept_pairs:
-            self.assertGreaterEqual(current['detail']['baseline']['start'],
-                                    previous['detail']['after']['end'])
+    def test_saturated_gpu_stays_at_one_worker_and_unsaturated_gpu_grows_until_saturated(self):
+        # A: one worker already shows 100%. B: 40% per worker, so 1 -> 40%, 2 -> 80%
+        # (still <= 90%, another worker may start), 3 -> 100% (no further worker).
+        admission = self.run_pool(options(), {A: 100., B: 40.})
+        self.assertEqual(admission['peak_workers'][A], 1)
+        self.assertEqual(admission['peak_workers'][B], 3)
+        gate = admission['gpu_admission']
+        self.assertTrue(gate['enabled'])
+        self.assertGreaterEqual(gate['blocked_episodes'].get(A, 0), 1)
+        spawns = [e for e in admission['events'] if e['action'] == 'spawn']
+        for e in spawns[2:]:          # every extra worker was admitted by a settled, fresh reading
+            self.assertTrue(e['gpu_gate']['allowed'], e)
+            self.assertLessEqual(e['gpu_gate']['average_percent'], 90.)
 
-    def test_disabled_rule_adds_workers_without_trials(self):
-        result, summary = self.run_pool(options(marginal_gain=None), {A: 8., B: 200.}, n=150)
-        self.assertEqual(result, dict(enabled=False))
-        self.assertGreaterEqual(summary['worker_admission']['peak_workers'][A], 2)
+    def test_disabled_gate_adds_workers_on_a_saturated_gpu(self):
+        admission = self.run_pool(options(gpu_admission=None), {A: 100., B: 40.}, n=150)
+        self.assertEqual(admission['gpu_admission'], dict(enabled=False))
+        self.assertGreaterEqual(admission['peak_workers'][A], 2)
+
+    def test_missing_utilization_blocks_extra_workers_only(self):
+        admission = self.run_pool(options(), {A: float('nan'), B: float('nan')}, n=150)
+        self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
 
 
 if __name__ == '__main__':
