@@ -42,3 +42,19 @@ Branch manifest validated frame counts exactly match the harness at 120 and devi
 Read-only sibling source search found no imports/calls of the removed ARP symbols or worker module in the searched source. `showcase/render_arp_benchmark.py` uses `pending_frames` as a telemetry JSON field, not the removed function. Historical `scripts/confirm_arp_campaign.py`, `scripts/confirm_render_configs.py` and their tests contain `--approve-dedicated` (and frame/resume options) as legacy campaign argument validation; the campaign script identifies itself as a retired driver. Those flags must not be interpreted as the new pooled worker's CLI; no sibling files were changed.
 
 No naturally reported capacity refusals, unconfirmed releases, or telemetry gaps; no induced memory pressure, telemetry loss or refusal. No matching kernel safety signal in the read-only journal checks (not proof of system health). All 28 recorded worker PIDs were absent on exit. All requested native cases ran within the 10-minute active hardware budget, approximately 305 s of supervisor/external wall time; no requested case omitted for budget. No system, driver, affinity, other workload or original scene changes.
+
+## Follow-up — 1,200-frame admission run
+
+At Human User direction, the 10-minute active-hardware limit was overridden for this follow-up. One fresh branch run used the same installed wheel, reviewed policy, synthetic scene and rendering settings as above, but frames 1–1200. This is a **single descriptive validation run**, not a benchmark or a comparison against main; the animation ends at frame 24, so later frames do not represent a varied production scene. Evidence is retained in `out/handoff-0004/extended-1200/` and its adjacent log and timing file.
+
+The job exited 0 with a complete `arp-3` manifest: **1200/1200 frames rendered and decoded**, no failures, and all six workers exited 0 with final status `stopped`. Supervisor render-phase time was 176.735 s; manifest wall time 177.231 s, **6.7708 FPS**; externally measured process wall time 177.29 s, approximately **6.768 FPS**. Render-phase FPS was 6.7898 and after-first-frame FPS 7.0802. These figures are descriptive; they cannot be used to claim a speedup over the shorter run or any other variant.
+
+| GPU | Peak workers | Frames | Render-phase FPS |
+|:---|---:|---:|---:|
+| HIP 03 | 2 | 432 | 2.4443 |
+| OptiX 04 | 2 | 401 | 2.2689 |
+| HIP 07 | 2 | 367 | 2.0766 |
+
+Worker launch timeline (seconds from supervisor render-phase start): 03#1 **5.47**, 04#1 **12.51**, 07#1 **18.55**, 03#2 **27.20**, 04#2 **35.64**, 07#2 **42.42**. All six were warm by 46.29 s and remained until normal shutdown around 176.5–176.7 s. Thus the longer run exercised two persistent workers on each GPU, unlike the short run's 2/1/1 peak; it did not reach the configured ceiling of three per GPU.
+
+The CPU admission gate naturally blocked new launches at the configured 80% threshold: one blocked episode and 24 sampled blocked decisions; during the six-worker phase sample averages were approximately 87–91%. At 104.9 s admission selected 03#3 but the CPU gate was blocked, so that worker was not launched. This is evidence of a concrete admission limit in this run, not proof that CPU was the only constraint at every point. No capacity refusals, unconfirmed releases, or reported telemetry gaps; reserve remained 1,073,741,824 bytes. Sampled minimum free VRAM was 30,944,436,224 / 13,421,772,800 / 30,944,423,936 bytes on HIP03/OptiX04/HIP07. No owned worker PIDs remained. No matching kernel safety signal appeared in the read-only post-run check; that check is not proof of system health. No resource pressure was deliberately induced and no guard was changed.
