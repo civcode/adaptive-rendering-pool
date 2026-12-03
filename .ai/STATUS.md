@@ -1,12 +1,16 @@
-Turn holder: Chat AI — handoff 0002 reviewed and closed (exploratory complete; comparison limited, Tier 2)
+Turn holder: Coding Agent — handoff 0003 open (Tier 2, branch fix/phase-a)
 
 # Current status
-- Standalone repository civcode/adaptive-rendering-pool; branch main; workflow v1.5; no open handoff.
-- Native validated code revision 86d2115f7171248d859fb779e31d527ea16e2ab6; standalone report 0001 commit c72ebd6eaa8ac098fb3be0c9ef6f53eab2b5b922; validated wheel 0.1.0.dev0 SHA256 7f9421737278259c304825ca38f316426342d05f2767a7fa7a16eda56ef301f3. 159 engine tests and 72 native frames per report 0001. First consumer migration accepted separately (140 showcase tests and 48 reference frames plus HIP still; unchanged ARP pin).
-- [Report 0002](reports/report-0002.md), completion e666dc77dd48bff2426000de12294b488306f682; user-approved one-time 1800s campaign elapsed 1117.8s. 12 attempted, 11 complete, 2160/2160 complete-trial frames validated; 41 additional partial frames. 163 tests passed per agent. Runtime/package/defaults unchanged (Chat AI verified 24 runtime/config/script/package blobs and modes against the native pin).
-- Compare A cap4/target2s vs B cap16/target8s. W1 240 synthetic 640x360/8spp: A n2 median approximate FPS 5.002 [4.994,5.010], B n3 5.064 [5.046,5.070], +1.24%; W2 160 frozen exterior 1280x720/16spp: A n3 1.533 [1.529,1.537], B n3 1.552 [1.551,1.559], +1.24%. Neither supports strict end-to-end speedup; below 2% proposed threshold.
-- Actual assignments/100 frames W1 34.375 -> 17.083 (-50.3%), mean batch 2.91 -> 5.85, max4 ->16; W2 100 ->39.583 (-60.4%), mean1 ->2.53, max1 ->5. W1 peak workers 2/2/1 both; W2 A 2/2/2, B 2/2/1 (HIP03/OptiX04/HIP07). Changes descriptive, not isolated causal effects. No timestamps on ASSIGN; precise preflight/inter-batch idle/tail timing unavailable.
-- First W1 A stopped cooperatively after unintended OpenMP/Pillow process-local one-CPU binding; worker exit0; supervisor exit code not retained. Resumed 0-31 CPUs. Original timer excluded Popen creation interval on all completed trials. Harness fixes committed and focused host tests passed per agent, corrected wall timing not native-retested. No replacement trial despite remaining budget (12-attempt limit); W1 lacks three valid baseline repetitions. Raw evidence in out/handoff-0002/; sanitized results at experiments/batch_scheduling/results-0002.json. Chat AI recomputed counts/histograms/FPS summaries and checked commit lineage; raw logs/PNG/test execution not independently accessible.
-- No reported hardware faults, capacity refusals, reassignments, restarts or unconfirmed releases; all 59 owned workers exit0 and gone per agent. Preserve local artifacts and historical archives. No native OOM, safety equivalence, interference-free coexistence or general throughput claim.
-- Policy v5, manifest arp-3, job schema1; keep defaults reserve512MiB, zero estimate, g6/cap3, 80% CPU gate, 5/3/30s, RAM4096MiB, batch4/target2s. Both migration locks remain. Default 10-minute active-hardware budget resumes; no new campaign authorized.
-- Next: Human User decides further optimization. Recommended retain current batch defaults; if further study, validate corrected harness first, then targeted matched confirmation or timing instrumentation only with separate authorization. No showcase pin updates or release/license changes.
+- Repository civcode/adaptive-rendering-pool; workflow v1.5. `main` is unchanged at edaa226 (handoff 0002 closed); Phase A work is on `fix/phase-a` and merges into `main` only after report 0003.
+- Last known-good native state: code revision 86d2115f7171248d859fb779e31d527ea16e2ab6, wheel 0.1.0.dev0 SHA256 7f9421737278259c304825ca38f316426342d05f2767a7fa7a16eda56ef301f3 (reports 0001, 0002).
+- Milestone: Phase A fixes from the Chat AI code review. Implemented and host-tested by Chat AI (170 tests pass, wheel builds); native validation is [handoff 0003](handoffs/handoff-0003.md):
+  - `arp-watchdog` launch fix, live progress, owned-process scan, appended telemetry.
+  - Worker/host classification of Blender's SIGINT cancellation (native behaviour unverified).
+  - Timestamped `supervisor.log`, raw `cpu-samples.jsonl`.
+  - Human User decision 2026-12-03: default VRAM reserve 1024 MiB; effective reserve >= largest selected floor + 256 MiB drain band.
+  - 10 s grace before telemetry/eligibility loss interrupts and stops (launches block at once).
+  - Unconfirmed refusal release is a diagnostic when all frames validated.
+- Defaults otherwise unchanged: policy v5, manifest arp-3, job schema 1; g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
+- Backlog (user-directed, not scheduled): reservation-based worker admission, [docs/proposals/reservation_admission.md](../docs/proposals/reservation_admission.md). Phase B cleanup and Phase C performance items from the review are not started.
+- Open decisions: none.
+- Next: read report 0003; merge `fix/phase-a` into `main` if validated; then Phase B/C.

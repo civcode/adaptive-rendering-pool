@@ -8,6 +8,10 @@ import re
 # Counts are independent of device identity. The host checks exact BDFs
 # against enabled HIP and OptiX devices in the configured eligibility policy.
 DEFAULT_SCALE_UP_SECONDS = 5.
+# A single slow or failed vendor probe blocks launches at once, but running
+# workers are interrupted and the job stopped only after this long without
+# usable telemetry or eligibility for a device that matters.
+TELEMETRY_GRACE_SECONDS = 10.
 BDF_PATTERN = re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.0')
 
 
@@ -101,6 +105,18 @@ class WorkerAdmission:
                                    else dict.fromkeys(layout, 'same-backend'))
         self.retry_after = {}
         self.await_release = set()
+        self.telemetry_grace = TELEMETRY_GRACE_SECONDS
+        self.lost_since = {'telemetry': {}, 'eligibility': {}}
+
+    def _outage(self, kind, devices, now):
+        """Track continuous loss per device; True once any loss exceeds the grace."""
+        since = self.lost_since[kind]
+        for b in list(since):
+            if b not in devices:
+                del since[b]
+        for b in devices:
+            since.setdefault(b, now)
+        return any(now - since[b] >= self.telemetry_grace for b in devices)
 
     def observe_peak(self, bdf, used):
         if bdf in self.layout and type(used) is int and used > 0:
@@ -173,14 +189,15 @@ class WorkerAdmission:
         by_device = {b: [] for b in self.layout}
         for key in live:
             by_device[self.slot_device(key)].append(key)
-        # Missing or malformed telemetry is not capacity. Abort rather than
-        # continue consuming memory with no way to monitor it.
+        # Missing or malformed telemetry is not capacity: it blocks launches at
+        # once, and beyond the grace interrupts owned workers and stops the job.
         unavailable = {b for b in self.layout if type(free.get(b)) is not int or free[b] < 0}
-        if any(b not in self.optional_devices or by_device[b] for b in unavailable):
+        lost = {b for b in unavailable if b not in self.optional_devices or by_device[b]}
+        if self._outage('telemetry', lost, now):
             return Decision(interrupt=tuple(live), stop='GPU memory telemetry unavailable')
         eligible = set(eligible) - unavailable
         free = {**free, **dict.fromkeys(unavailable, 0)}
-        critical = tuple(k for b, keys in by_device.items()
+        critical = tuple(k for b, keys in by_device.items() if b not in lost
                          if free[b] < max(self.floors[b], self.reserve // 2)
                          for k in keys)
         if critical:
@@ -189,11 +206,15 @@ class WorkerAdmission:
                 self.until[b] = now + self.cooldown
                 self.good.pop(b, None)
             return Decision(interrupt=critical)
-        if any(b not in eligible and free[b] >= self.floors[b]
-               and (b not in self.optional_devices or by_device[b]) for b in self.layout):
+        ineligible = {b for b in self.layout if b not in unavailable and b not in eligible
+                      and free[b] >= self.floors[b] and (b not in self.optional_devices or by_device[b])}
+        if self._outage('eligibility', ineligible, now):
             return Decision(interrupt=tuple(live), stop='GPU vendor eligibility unavailable')
         retire = []
         for b, keys in by_device.items():
+            if b in lost:
+                self.good.pop(b, None)
+                continue
             # The first render may allocate the entire scene. Before its first
             # lease, retain the full estimate; never credit unverified startup
             # allocations or changes in another workload's memory usage.
@@ -219,6 +240,9 @@ class WorkerAdmission:
                 self.good.pop(b, None)
         if retire:
             return Decision(retire=tuple(retire))
+        if lost or ineligible:
+            self.good.clear()
+            return Decision()
         if any(keys and free[b] < self.reserve for b, keys in by_device.items()):
             self.good.clear()
             return Decision()

@@ -199,7 +199,7 @@ class RefusalRecoveryTests(unittest.TestCase):
         self.assertEqual(s['worker_admission']['unconfirmed_releases'], [])
         self.assertTrue(any(e['action'] == 'capacity-release-confirmed' for e in self.h.events(s)))
 
-    def test_unconfirmed_release_stops_the_trial(self):
+    def test_unconfirmed_release_is_reported_not_failed(self):
         o = opts()
         self.h.knob = one_refusal(B, 'launch-preflight')
 
@@ -211,8 +211,11 @@ class RefusalRecoveryTests(unittest.TestCase):
             return snapshot
 
         ledger, s = self.h.run(o, self.base_free(), n=120, process_probe=probe)
-        self.assertIn('capacity-refusal resource release not confirmed', s['stop'])
+        # Every frame validated: a missing release confirmation is a diagnostic, not a failure.
+        self.assertEqual(len(ledger.done), 120)
+        self.assertIsNone(s['stop'])
         self.assertEqual(s['worker_admission']['unconfirmed_releases'], [B])
+        self.assertTrue(s['worker_admission']['unconfirmed_refusal_pids'])
 
     def test_multiple_refusals_complete_the_workload(self):
         o = opts()

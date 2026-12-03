@@ -29,7 +29,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | --- | --- |
 | Configured scope | Enabled devices in a reviewed local policy; no preselected hardware |
 | Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
-| Live VRAM floor and reserve | 512 AMD MB / 512 NVIDIA MiB; default reserve 512 MiB (536,870,912 bytes); minimum 488.28125 MiB |
+| Live VRAM floor and reserve | 512 AMD MB / 512 NVIDIA MiB floor; default reserve 1024 MiB (1,073,741,824 bytes); the effective reserve is at least the largest selected device floor + 256 MiB (`VRAM_RESERVE_RAISED` on stderr when raised) |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
@@ -70,13 +70,24 @@ normal final drain.
   and enforce the floor on later leases. Set `--gpu-vram-reserve-mib` to raise the
   reserve (fractional MiB allowed, rounded up to whole bytes). Reset stable-headroom dwell on invalid
   samples or calibration gaps. See [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
-- Ordinary elastic jobs avoid tail launches. Sustained moderate pressure drains
-  a worker; critical pressure interrupts affected owned workers, and unavailable
-  active telemetry or actual hardware faults stop conservatively. Verified
+- Ordinary elastic jobs avoid tail launches. Free VRAM between the reserve and
+  `max(floor, reserve/2)` is the drain band: no new leases, and after the
+  scale-down delay one worker retires at a frame boundary. Below that, critical
+  pressure interrupts affected owned workers (SIGINT; Blender cancels the render
+  and the worker exits cleanly). Missing GPU memory telemetry or vendor
+  eligibility blocks launches at once and stops the job, interrupting owned
+  workers, only after 10 s without recovery; actual hardware faults stop
+  conservatively at once. Exact (`--gpu-worker-counts`) jobs still stop at once
+  when a required device leaves the live inventory. Verified
   owned capacity refusals requeue unfinished leases and preserve healthy
   workers in ordinary elastic jobs. Retry requires verified PID release,
   cooldown and materially more free memory; other errors are not recoverable
-  OOMs. Cleanup is cooperative; no force kill.
+  OOMs. If every frame is validated but a refused worker's release is never
+  confirmed, the job stays complete and the manifest lists
+  `unconfirmed_refusal_pids`. Cleanup is cooperative; no force kill.
+- Session diagnostics: `supervisor.log` lines carry monotonic seconds since the
+  session started (stdout is unchanged), and `cpu-samples.jsonl` records every
+  0.5 s host CPU sample with per-worker busy cores.
 
 ## Job JSON
 
@@ -91,7 +102,7 @@ normal final drain.
   "asset": ["textures"],
   "samples": 16,
   "worker_vram_estimate_mib": 0,
-  "gpu_vram_reserve_mib": 512,
+  "gpu_vram_reserve_mib": 1024,
   "max_workers_per_gpu": 3
 }
 ```

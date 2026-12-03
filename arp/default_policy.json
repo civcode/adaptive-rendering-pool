@@ -10,7 +10,7 @@
     "worker_scale_up_delay_seconds": 5,
     "worker_scale_down_delay_seconds": 3,
     "gpu_recovery_cooldown_seconds": 30,
-    "gpu_vram_reserve_bytes": 536870912,
+    "gpu_vram_reserve_bytes": 1073741824,
     "worker_vram_estimate_bytes": 0,
     "min_host_available_ram_mib": 4096
   },

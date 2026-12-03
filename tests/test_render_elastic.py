@@ -95,10 +95,27 @@ class AdmissionTests(unittest.TestCase):
         c = self.controller()
         live = {A1: WARM, A2: DRAIN, B1: WARM}
         self.assertEqual(c.decide(0, {A: 511, B: 9000}, {B}, live, 80).interrupt, (A1, A2))
+        # A transient telemetry gap blocks launches but keeps running workers.
         d = c.decide(1, {A: None, B: 9000}, {B}, live, 80)
+        self.assertEqual((d.stop, d.interrupt, d.start), (None, (), None))
+        self.assertIsNone(c.decide(10.9, {A: None, B: 9000}, {B}, live, 80).stop)
+        # Sustained beyond the grace: interrupt every owned worker and stop.
+        d = c.decide(11, {A: None, B: 9000}, {B}, live, 80)
         self.assertIsNotNone(d.stop)
         self.assertEqual(set(d.interrupt), set(live))
-        self.assertIsNotNone(c.decide(2, {A: 9000, B: 9000}, {B}, live, 80).stop)
+        # Eligibility loss with readable memory follows the same grace.
+        d = c.decide(12, {A: 9000, B: 9000}, {B}, live, 80)
+        self.assertEqual((d.stop, d.interrupt, d.start), (None, (), None))
+        self.assertIsNotNone(c.decide(22, {A: 9000, B: 9000}, {B}, live, 80).stop)
+
+    def test_recovered_telemetry_resets_the_grace(self):
+        c = self.controller()
+        live = {A1: WARM, B1: WARM}
+        self.assertIsNone(c.decide(0, {A: None, B: 9000}, {B}, live, 80).stop)
+        self.assertIsNone(c.decide(9, {A: 9000, B: 9000}, {A, B}, live, 80).stop)
+        self.assertIsNone(c.decide(10, {A: None, B: 9000}, {B}, live, 80).stop)
+        self.assertIsNone(c.decide(19, {A: None, B: 9000}, {B}, live, 80).stop)
+        self.assertIsNotNone(c.decide(20, {A: None, B: 9000}, {B}, live, 80).stop)
 
     def test_no_tail_churn_and_no_capacity(self):
         c = self.controller()

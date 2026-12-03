@@ -82,9 +82,11 @@ class SimProcess:
                 atomic_json(self.path/'status.json', dict(state='idle', token=self.seen, max_threads=256))
         return None
 
+    sigint_returncode = 0  # see arp_sim.SimProcess: Blender cancels the render on SIGINT
+
     def send_signal(self, sig):
         self.signals.append(sig)
-        self.returncode = -int(sig)
+        self.returncode = self.sigint_returncode if int(sig) == 2 else -int(sig)
 
 
 class LayoutLifecycleTests(unittest.TestCase):
@@ -166,7 +168,8 @@ class LayoutLifecycleTests(unittest.TestCase):
         self.assertTrue(self.spawned)
 
     def test_unknown_telemetry_aborts_before_more_launches(self):
-        ledger, s = self.run_layout(opts(), lambda b: None if self.spawned and b == B else self.free(b))
+        with patch('arp.render_elastic.TELEMETRY_GRACE_SECONDS', 0.):
+            ledger, s = self.run_layout(opts(), lambda b: None if self.spawned and b == B else self.free(b))
         self.assertIn('telemetry unavailable', s['stop'])
         self.assertEqual(len(self.spawned), 1)
         self.assertLess(len(ledger.done), 120)
@@ -345,6 +348,32 @@ class LayoutLifecycleTests(unittest.TestCase):
         self.assertFalse(ledger.failures)
         self.assertFalse(any(w.process.signals for w in self.spawned))
 
+    def test_brief_telemetry_gap_keeps_running_workers(self):
+        gap = {'calls': 0}
+
+        def free(bdf):
+            # Once both GPUs render, A's reading disappears for a short burst.
+            if bdf == A and len({k for k, _ in self.rendered}) >= 2 and gap['calls'] < 30:
+                gap['calls'] += 1
+                return None
+            return self.free(bdf)
+
+        ledger, s = self.run_layout(opts(), free)
+        self.assertEqual(gap['calls'], 30)
+        self.assertIsNone(s['stop'])
+        self.assertEqual(len(ledger.done), 120)
+        self.assertFalse(any(w.process.signals for w in self.spawned))
+
+    def test_critical_pressure_interrupt_accepts_blender_exit_statuses(self):
+        # 0: worker caught the cancelled render; 1: cancel surfaced as an error;
+        # 2: Blender's own handler. All follow our stop request and SIGINT.
+        for code in (0, 1, 2):
+            with self.subTest(returncode=code), patch.object(SimProcess, 'sigint_returncode', code):
+                self.spawned, self.rendered, self.notes = [], [], []
+                self.session = self.root/('session-rc%d' % code)
+                self.session.mkdir()
+                self.test_critical_pressure_interrupts_only_affected_owned_workers()
+
     def test_critical_pressure_interrupts_only_affected_owned_workers(self):
         o = opts('elastic')
         c = WorkerAdmission(LAYOUT, o.estimate_bytes, o.worker_vram_reserve_bytes,
@@ -389,17 +418,20 @@ class LayoutCliTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('--launch-min-free')+1], '5500')
         self.assertEqual(cmd[cmd.index('--min-free')+1], '2000')
 
-    def test_default_512_mib_and_explicit_reserve(self):
+    def test_reserve_is_raised_to_floor_plus_drain_band(self):
         argv = self.argv()
         index = argv.index('--gpu-vram-reserve-mib')
         del argv[index:index+2]
+        banded = 512000000 + 256 * 2**20  # AMD floor 512 MB + 256 MiB drain band
         for extra, reserve, launch, floor in (
-                ([], 536870912, '4037', '537'),
-                (['--gpu-vram-reserve-mib', '512'], 536870912, '4037', '537'),
-                (['--gpu-vram-reserve-mib', '488.28125'], 512000000, '4012', '512')):
+                ([], banded, '4281', '781'),  # fixture policy still says 512 MiB
+                (['--gpu-vram-reserve-mib', '512'], banded, '4281', '781'),
+                (['--gpu-vram-reserve-mib', '488.28125'], banded, '4281', '781'),
+                (['--gpu-vram-reserve-mib', '1024'], 2**30, '4574', '1074')):
             with self.subTest(extra=extra):
                 o, policy = arguments(argv+extra)
                 self.assertEqual(o.worker_vram_reserve_bytes, reserve)
+                self.assertLessEqual(o.requested_reserve_bytes, reserve)
                 self.assertEqual(configured_admission(o, policy).launch_floor(A), 3500000000 + reserve)
                 cmd = worker_command(o, 'x.blend', DEVICES[A][0], 12, 'id', Path('x'), 'w')
                 self.assertEqual(cmd[cmd.index('--launch-min-free')+1], launch)
@@ -412,7 +444,9 @@ class LayoutCliTests(unittest.TestCase):
             custom = Path(tmp)/'config.json'
             custom.write_text(json.dumps(policy))
             o, policy = arguments(argv+['--config', str(custom)])
-        self.assertEqual(configured_admission(o, policy).launch_floor(A), 4524000000)
+        # A higher device floor raises the job reserve to keep the drain band.
+        self.assertEqual(o.worker_vram_reserve_bytes, 1024000000 + 256 * 2**20)
+        self.assertEqual(configured_admission(o, policy).launch_floor(A), 3500000000 + 1024000000 + 256 * 2**20)
 
     def test_auto_layout_no_aggregate_ceiling_and_policy_still_enforced(self):
         argv = self.argv()

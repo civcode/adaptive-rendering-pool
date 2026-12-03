@@ -32,7 +32,7 @@ def policies(source):
 def assignments(text):
     batches = []
     for line in text.splitlines():
-        match = re.fullmatch(r'ASSIGN (\S+) frames (\[[0-9, ]+\]) threads (\d+)', line)
+        match = re.fullmatch(r'(?:\[\s*[0-9.]+\] )?ASSIGN (\S+) frames (\[[0-9, ]+\]) threads (\d+)', line)
         if match:
             ids = ast.literal_eval(match.group(2))
             if not isinstance(ids, list) or not ids or any(type(x) is not int for x in ids):

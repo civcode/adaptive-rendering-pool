@@ -216,6 +216,20 @@ class Worker:
             raise RuntimeError('worker did not exit cooperatively: ' + self.name)
 
 
+def cooperative_exit(worker, returncode):
+    """Whether an exit is an orderly end of an owned worker.
+
+    Blender in background mode installs its own SIGINT handler: the first SIGINT
+    cancels the running render (the worker then publishes 'interrupted' and exits 0,
+    or exits 1 if the cancellation surfaced as an error) and a second one makes
+    Blender exit with status 2. Nonzero statuses count only after this supervisor
+    signalled the worker, which it does only after publishing a stop request.
+    """
+    if returncode == 0:
+        return True
+    return worker.stop_stage > 0 and returncode in (1, 2, -signal.SIGINT, -signal.SIGTERM)
+
+
 def configured_admission(opts, policy):
     layout = opts.gpu_worker_layout
     floors, groups, nvidia = {}, {}, set()
@@ -243,6 +257,8 @@ def admission_record(opts, admission):
     return dict(mode='elastic', layout=admission.layout, required=admission.required,
                 exact_progress_timeout_seconds=admission.progress_timeout if admission.required else None,
                 estimate_bytes=admission.estimate, reserve_bytes=admission.reserve,
+                requested_reserve_bytes=getattr(opts, 'requested_reserve_bytes', admission.reserve),
+                telemetry_grace_seconds=admission.telemetry_grace,
                 floor_bytes=admission.floors, scale_up_seconds=admission.up,
                 scale_down_seconds=admission.down, cooldown_seconds=admission.cooldown,
                 poll_seconds=opts.poll, device_poll_seconds=opts.device_poll,
@@ -389,6 +405,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     cpu_gate_blocked = False
     last_cpu_gate_log = -1e9
     metrics_path = session/'metrics.jsonl'
+    cpu_samples_path = session/'cpu-samples.jsonl'
     completions_path = session/'completions.jsonl'
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
@@ -564,8 +581,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                           completed=worker.completed, requeued=remaining)
                     admission.released(key, time.monotonic())
                     ledger.rates.pop(key, None)
-                    expected_exit = rc == 0 or (
-                        worker.stop_stage > 0 and rc in (-signal.SIGINT, -signal.SIGTERM))
+                    expected_exit = cooperative_exit(worker, rc)
                     if admission.required and (not full_layout_reached or ledger.pending):
                         stop = stop or ('required worker lost: ' + key + ' (' + (worker.reason or str(rc)) + ')')
                     if not refused and (failed or not expected_exit):
@@ -758,8 +774,18 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                     reading = None
                     note('CPU_SAMPLE_UNAVAILABLE', str(exc))
-                cpu_gate.add(time.monotonic(), reading)
+                sample_time = time.monotonic()
+                cpu_gate.add(sample_time, reading)
                 cpu_raw = 100. * reading['host_busy'] / capacity if cpu_gate.valid else None
+                # Every raw sample, so CPU window/statistic choices can be replayed offline.
+                with cpu_samples_path.open('a') as f:
+                    f.write(json.dumps(dict(
+                        seconds=sample_time-started, valid=cpu_gate.valid,
+                        interval_seconds=reading.get('seconds') if isinstance(reading, dict) else None,
+                        host_busy_cores=reading.get('host_busy') if isinstance(reading, dict) else None,
+                        host_percent=cpu_raw, capacity=capacity,
+                        worker_busy_cores=reading.get('demand') if isinstance(reading, dict) else None),
+                        sort_keys=True)+'\n')
                 if reading and cpu_gate.valid:
                     if isinstance(reading.get('demand'), dict):
                         window.append(reading)
@@ -926,7 +952,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         ledger.release(key)
                         event('exit', worker, returncode=rc,
                               reason=worker.reason, completed=worker.completed)
-                        if rc != 0 and (worker.stop_stage == 0 or rc not in (-signal.SIGINT, -signal.SIGTERM)):
+                        if not cooperative_exit(worker, rc):
                             stop = stop or 'GPU worker exited abnormally during cleanup: ' + key
                     except Exception as exc:
                         cleanup_errors.append('%s pid %d: %s' % (key, worker.process.pid, exc))
@@ -963,7 +989,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         except Exception as exc:
             note('VRAM_FINAL_RELEASE_PROBE_FAILED', str(exc))
         if refused_pids:
-            stop = stop or 'capacity-refusal resource release not confirmed'
+            # Diagnostic only once every frame is validated: the refused process is
+            # gone from our side, and another workload may hold the freed memory.
+            note('CAPACITY_RELEASE_UNCONFIRMED', sorted('%s pid %d' % key for key in refused_pids))
+            if len(ledger.done) != len(ledger.frames):
+                stop = stop or 'capacity-refusal resource release not confirmed'
     exact_satisfied = None
     if admission.required:
         exact_satisfied = full_layout_reached and not stop and len(ledger.done) == len(ledger.frames)
@@ -989,10 +1019,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                            sampled_blocked_decisions=cpu_gate_samples),
                     telemetry=str(admission_path) if admission_path.exists() else None,
                     metrics=str(metrics_path) if metrics_path.exists() else None,
+                    cpu_samples=str(cpu_samples_path) if cpu_samples_path.exists() else None,
                     completions=str(completions_path) if completions_path.exists() else None,
                     start_utc=started_utc, observed_worker_peak_bytes=admission.observed_peaks,
                     final_required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
                     capacity_refusals=capacity_refusals, retry_after_free_bytes=admission.retry_after,
+                    unconfirmed_refusal_pids=sorted('%s pid %d' % key for key in refused_pids),
                     unconfirmed_releases=sorted(admission.await_release)))
 
 
@@ -1119,10 +1151,13 @@ def main(argv=None):
         session = out/('session-' + uuid.uuid4().hex)
         session.mkdir()
         with (session/'supervisor.log').open('a') as log:
+            log_started = time.monotonic()
+
             def note(*values):
                 line = ' '.join(map(str, values))
-                print(line, flush=True)
-                log.write(line+'\n')
+                print(line, flush=True)  # stdout format unchanged for existing consumers
+                # The archived log carries monotonic seconds since session start.
+                log.write('[%10.3f] %s\n' % (time.monotonic() - log_started, line))
                 log.flush()
             note('EFFECTIVE_ARP', json.dumps(effective, sort_keys=True))
             note('ASSET_INSPECTION_SECONDS', round(asset_seconds, 6))

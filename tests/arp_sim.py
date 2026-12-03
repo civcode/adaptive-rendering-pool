@@ -160,9 +160,18 @@ class SimProcess:
         self._status('idle', rendered=len(self.frames))
         return None
 
+    # Real background Blender handles SIGINT itself: the render is cancelled and the
+    # ARP worker exits 0 after publishing 'interrupted' (1 if the cancel surfaced as an
+    # error; 2 from Blender's own handler on a second SIGINT). SIGTERM terminates.
+    sigint_returncode = 0
+
     def send_signal(self, sig):
         self.signals.append(int(sig))
-        self.returncode = -int(sig)
+        if int(sig) == 2:
+            self._status('interrupted')
+            self.returncode = self.sigint_returncode
+        else:
+            self.returncode = -int(sig)
 
 
 class Harness:

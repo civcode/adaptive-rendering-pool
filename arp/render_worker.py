@@ -168,7 +168,23 @@ def main():
     write_json(manifest_path, manifest)
     print('WORKER_START', {k: manifest[k] for k in ('worker', 'device', 'bdf', 'backend', 'threads', 'samples', 'resolution')}, flush=True)
 
+    # Set in assignment mode. The supervisor always publishes a stop request before
+    # it signals a worker, so a cancelled render with a pending stop is cooperative.
+    stop_pending = [lambda: False]
+
+    def interrupted(frame, token, detail):
+        """Blender's background SIGINT handler cancels the running render instead of
+        terminating Python. Discard the unpublished frame and exit cleanly (status 0)."""
+        if not stop_pending[0]():
+            return False
+        if a.status:
+            write_json(Path(a.status), dict(worker=a.worker, state='interrupted', token=token, frame=frame,
+                                            detail=str(detail)[:500], rendered=len(manifest['frames'])))
+        print('WORKER_INTERRUPTED', frame, flush=True)
+        return True
+
     def render(frame, token=0):
+        """True after a published frame; False when the worker must exit (refusal or interrupt)."""
         s.frame_set(frame)
         path = out/('frame_%05d.png' % frame)
         temporary = out/('.frame_%05d.partial.png' % frame) if a.identity else path
@@ -180,8 +196,13 @@ def main():
             kind = oom_kind(exc, a.device.upper())
             if kind and refuse(kind, exc, token):
                 return False
+            if interrupted(frame, token, exc):
+                return False
             raise
-        if 'FINISHED' not in result: raise RuntimeError('render not finished')
+        if 'FINISHED' not in result:
+            if interrupted(frame, token, result):
+                return False
+            raise RuntimeError('render not finished')
         if a.identity: os.replace(temporary, path)
         seconds = time.monotonic()-start
         if not path.exists() or path.stat().st_size == 0: raise RuntimeError('frame %d produced no image' % frame)
@@ -205,6 +226,7 @@ def main():
             if parent_gone(): return True
             try: return json.loads(assignment.read_text()).get('action') == 'stop'
             except (OSError, ValueError): return False
+        stop_pending[0] = stop_requested
         write_json(status, dict(worker=a.worker, state='idle', token=0, max_threads=max_threads))
         while True:
             if parent_gone(): return

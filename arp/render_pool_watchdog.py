@@ -38,6 +38,8 @@ import sys
 import time
 from pathlib import Path
 
+from arp.render_scheduler import normalize_bdf, parse_frames
+
 PACKAGE = Path(__file__).resolve().parent
 TERM_WAIT_SECONDS = 120.
 
@@ -66,21 +68,53 @@ def host_cpu(previous):
     return (100.0 * d_busy / d_total if d_total > 0 else None), (busy, total)
 
 
-def blender_processes():
-    out = []
+def descendants(root):
+    """PIDs of all live descendants of root (not root itself), from /proc ppid links."""
+    children = {}
     for entry in os.listdir('/proc'):
         if not entry.isdigit():
             continue
         try:
+            stat = Path('/proc', entry, 'stat').read_text()
+            ppid = int(stat.rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    found, stack = set(), [root]
+    while stack:
+        for pid in children.get(stack.pop(), ()):
+            if pid not in found:
+                found.add(pid)
+                stack.append(pid)
+    return found
+
+
+def _stat_fields(pid):
+    """Fields after the parenthesised command name; index 0 is the process state."""
+    return Path('/proc', str(pid), 'stat').read_text().rsplit(')', 1)[1].split()
+
+
+def blender_processes(root, tracked=None):
+    """Blender processes started (directly or indirectly) by the owned supervisor only.
+
+    `tracked` maps PID -> start time of every owned Blender process seen so far, so a
+    worker orphaned after the supervisor exits is still reported, while a reused PID
+    (different start time) or an unrelated Blender session is not.
+    """
+    tracked = {} if tracked is None else tracked
+    out = []
+    for pid in sorted(descendants(root) | set(tracked)):
+        entry = str(pid)
+        try:
             cmdline = Path('/proc', entry, 'cmdline').read_bytes().decode(errors='replace').split('\0')
-        except Exception:
+            status = Path('/proc', entry, 'status').read_text()
+            fields = _stat_fields(pid)
+            start = int(fields[19])
+        except (OSError, ValueError, IndexError):
             continue
         if not cmdline or 'blender' not in Path(cmdline[0]).name:
             continue
-        try:
-            status = Path('/proc', entry, 'status').read_text()
-            stat = Path('/proc', entry, 'stat').read_text().split()
-        except Exception:
+        if tracked.setdefault(pid, start) != start:
             continue
         rss = threads = None
         utime = stime = 0
@@ -90,7 +124,7 @@ def blender_processes():
             elif line.startswith('Threads:'):
                 threads = int(line.split()[1])
         try:
-            utime, stime = int(stat[13]), int(stat[14])
+            utime, stime = int(fields[11]), int(fields[12])
         except (IndexError, ValueError):
             pass
         out.append(dict(pid=int(entry), rss_mib=round(rss, 1) if rss else None, threads=threads,
@@ -110,36 +144,49 @@ def cpu_mask(pid):
     return None
 
 
-def gpu_state(use_vendor=True):
+def gpu_state(use_vendor=True, root=Path('/sys/bus/pci/devices'), run=read):
+    """Whole-GPU busy percent and free VRAM bytes, keyed by canonical PCI BDF for every vendor."""
     busy, memory = {}, {}
-    for device in Path('/sys/bus/pci/devices').glob('*'):
-        bdf = device.name
+    for device in Path(root).glob('*'):
         if not (device/'gpu_busy_percent').is_file():
             continue
         try:
-            busy[bdf] = float(Path('/sys/bus/pci/devices', bdf, 'gpu_busy_percent').read_text())
-        except Exception:
-            busy[bdf] = None
-    if use_vendor:
-        text = read(['amd-smi', 'metric', '--mem-usage', '--json'], timeout=30)
+            bdf = normalize_bdf(device.name)
+        except ValueError:
+            continue
         try:
-            for gpu in json.loads(text).get('gpu_data', []):
-                usage = gpu.get('mem_usage', {}).get('free_vram', {})
-                key = str(gpu.get('bdf') or gpu.get('gpu') or 'unknown')
-                if usage.get('unit') == 'MB':
-                    memory[key] = usage.get('value')
-        except Exception:
-            pass
-        row = read(['nvidia-smi', '--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total',
-                    '--format=csv,noheader,nounits'], timeout=20).strip()
+            busy[bdf] = float((device/'gpu_busy_percent').read_text())
+        except (OSError, ValueError):
+            busy[bdf] = None
+        try:
+            total = int((device/'mem_info_vram_total').read_text())
+            used = int((device/'mem_info_vram_used').read_text())
+            memory[bdf] = total - used if 0 <= used <= total else None
+        except (OSError, ValueError):
+            memory[bdf] = None
+    if use_vendor:
+        row = run(['nvidia-smi', '--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total',
+                   '--format=csv,noheader,nounits'], timeout=20).strip()
         for line in row.splitlines():
             try:
-                bdf, util, used, total = [v.strip() for v in line.split(',')]
-                busy.setdefault(bdf.lower(), float(util))
-                memory[bdf.lower()] = int(total) - int(used)
+                bus, util, used, total = [v.strip() for v in line.split(',')]
+                bdf = normalize_bdf(bus)
+                busy[bdf] = float(util)
+                memory[bdf] = (int(total) - int(used)) * 2**20
             except ValueError:
                 pass
     return busy, memory
+
+
+def completed_frames(out):
+    """Validated completions so far; the final manifest only exists after the run."""
+    count = 0
+    for path in Path(out).glob('session-*/completions.jsonl'):
+        try:
+            count += sum(1 for line in path.read_text().splitlines() if line.strip())
+        except OSError:
+            pass
+    return count
 
 
 def release_child(child, grace, note):
@@ -163,14 +210,16 @@ def release_child(child, grace, note):
     return None
 
 
-def monitor(child, args, out, started, record, write_record, log):
+def monitor(child, args, out, started, record, write_record, log, tracked=None):
     """Sample the pool run and enforce the deadline. Faults propagate to main()'s release path."""
     previous = None
     last_vendor = 0.0
     vendor_busy = vendor_free = {}
     stage = 0
     stop_reason = None
-    samples = []
+    tracked = {} if tracked is None else tracked
+    samples = 0
+    expected = len(parse_frames(args.frames))
     my_ppid = os.getppid()
 
     def forward(sig, frame):
@@ -192,7 +241,7 @@ def monitor(child, args, out, started, record, write_record, log):
         if elapsed - last_vendor >= args.vendor_interval or stage:
             vendor_busy, vendor_free = gpu_state(use_vendor=True)
             last_vendor = elapsed
-        procs = blender_processes()
+        procs = blender_processes(child.pid, tracked)
         sample = dict(at_utc=utc(), elapsed=round(elapsed, 2),
                       pool_child_cpus_allowed=cpu_mask(child.pid),
                       blender_cpus_allowed=sorted({cpu_mask(q['pid']) for q in procs}),
@@ -201,29 +250,27 @@ def monitor(child, args, out, started, record, write_record, log):
                           q['rss_mib'] or 0 for q in procs), 1), blender_cpu_seconds=round(
                           sum(q['cpu_seconds'] for q in procs), 2), blender_threads=sorted(
                           {q['threads'] for q in procs if q['threads']}),
-                      amd_gpu_busy_percent=vendor_busy, free_vram=vendor_free, pool_completed=None)
+                      gpu_busy_percent=vendor_busy, free_vram_bytes=vendor_free,
+                      pool_completed=completed_frames(out), pool_expected=expected)
         manifest = out / 'manifest.json'
         if manifest.exists():
             try:
-                m = json.loads(manifest.read_text())
-                sample['pool_completed'] = len(m.get('frames', []))
-                sample['pool_expected'] = m.get('frames_expected')
-                sample['pool_complete'] = m.get('complete')
-            except Exception:
+                sample['pool_complete'] = json.loads(manifest.read_text()).get('complete')
+            except (OSError, ValueError):
                 pass
         if sample['pool_completed'] and elapsed > 30:
             fps = sample['pool_completed'] / elapsed
-            remaining = (sample.get('pool_expected') or 0) - sample['pool_completed']
+            remaining = expected - sample['pool_completed']
             sample['projected_fps'] = round(fps, 3)
             sample['projected_remaining_seconds'] = round(remaining / fps, 1)
-        samples.append(sample)
+        samples += 1
         try:
-            telemetry_path = out.parent / 'external-telemetry.jsonl'
-            telemetry_path.write_text(''.join(json.dumps(s, sort_keys=True) + '\n' for s in samples))
+            with (out.parent / 'external-telemetry.jsonl').open('a') as telemetry:
+                telemetry.write(json.dumps(sample, sort_keys=True) + '\n')
         except (TypeError, OSError) as exc:
             # Telemetry must never orphan the pool child: record the fault and keep the deadline logic alive.
             record['telemetry_error'] = '%s: %s' % (type(exc).__name__, exc)
-        record['samples'] = len(samples)
+        record['samples'] = samples
 
         code = child.poll()
         if code is not None:
@@ -233,7 +280,7 @@ def monitor(child, args, out, started, record, write_record, log):
             write_record(phase='watchdog parent exited; releasing pool supervisor')
             code = release_child(child, args.stop_grace, lambda line: write_record(last_note=line))
             return dict(exit_code=code, stop_reason='parent exited', stop_stage=stage,
-                        leftover=blender_processes(), parent_pid_changed=True)
+                        leftover=blender_processes(child.pid, tracked), parent_pid_changed=True)
 
         predicted_late = (fps and remaining and elapsed + remaining / fps > args.stop_at)
         if stage == 0 and (elapsed >= args.stop_at or predicted_late):
@@ -250,7 +297,7 @@ def monitor(child, args, out, started, record, write_record, log):
             write_record(phase='SIGTERM escalation')
         elif stage == 2 and elapsed >= args.stop_at + args.stop_grace + TERM_WAIT_SECONDS:
             write_record(phase='BLOCKER: pool supervisor did not exit cooperatively', exit_code=None,
-                         remaining_processes=blender_processes(), stop_reason=stop_reason,
+                         remaining_processes=blender_processes(child.pid, tracked), stop_reason=stop_reason,
                          note='no SIGKILL issued; report as cleanup blocker')
             return dict(exit_code=None, stop_reason=stop_reason, stop_stage=stage, leftover=None, blocker=True)
 
@@ -302,10 +349,11 @@ def main(argv=None):
     write_record(phase='launching')
 
     log = log_path.open('w')
-    child = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
+    tracked = {}
+    child = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
     record['child_pid'] = child.pid
     try:
-        result = monitor(child, args, out, started, record, write_record, log)
+        result = monitor(child, args, out, started, record, write_record, log, tracked)
     except BaseException as exc:
         # Any sampling, telemetry or bookkeeping fault still releases the owned child.
         record['error'] = '%s: %s' % (type(exc).__name__, exc)
@@ -313,7 +361,7 @@ def main(argv=None):
         code = release_child(child, args.stop_grace,
                              lambda line: write_record(last_note=line))
         write_record(phase='watchdog fault handled', exit_code=code,
-                     remaining_blender_processes=blender_processes(),
+                     remaining_blender_processes=blender_processes(child.pid, tracked),
                      cleanup='released' if code is not None else 'BLOCKER: child did not exit')
         raise
     finally:
@@ -321,7 +369,7 @@ def main(argv=None):
 
     if result.get('blocker'):
         return 3
-    leftover = result['leftover'] if result['leftover'] is not None else blender_processes()
+    leftover = result['leftover'] if result['leftover'] is not None else blender_processes(child.pid, tracked)
     write_record(phase='pool supervisor exited', exit_code=result['exit_code'],
                  stop_reason=result['stop_reason'], remaining_blender_processes=leftover,
                  stop_stage=result['stop_stage'], telemetry_records=record['samples'],

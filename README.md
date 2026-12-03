@@ -53,7 +53,7 @@ Review the reported dependency inventory and GPU candidates. Remove `--dry-run` 
 arp --config render-policy.json --job-config render-job.json
 ```
 
-CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant is 6 CPU threads, ceiling 3 workers per device, reserve 512 MiB, RAM floor 4096 MiB, and output FPS metadata 30. A zero VRAM estimate enables learned demand. All existing resource guards are retained.
+CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant is 6 CPU threads, ceiling 3 workers per device, VRAM reserve 1024 MiB (raised if needed to keep a 256 MiB drain band above every device floor), RAM floor 4096 MiB, and output FPS metadata 30. A zero VRAM estimate enables learned demand. All existing resource guards are retained.
 
 ## Documentation
 

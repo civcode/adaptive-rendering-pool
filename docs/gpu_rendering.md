@@ -8,7 +8,7 @@ Run `arp --discover-devices` alone to emit a version 5 JSON policy. It independe
 
 All discovered devices are initially disabled because vendor enumeration alone cannot distinguish every integrated/shared-memory GPU or prove Cycles compatibility. Review the hardware, exclude integrated/unsupported devices and enable only intended discrete GPUs. Set any higher per-device floor in the reviewed policy. Device addresses are not hardcoded in the distributed default. Set `--config` to the reviewed JSON or use the per-user configuration path; absent a reviewed policy, rendering fails closed.
 
-A live probe checks configured device identity, enablement and measured free VRAM. AMD SMI reports decimal MB; NVIDIA SMI reports binary MiB. The effective floor is the stricter of the per-device vendor-unit floor and the job reserve, including upward rounding when invoking the worker preflight. The default reserve is 512 MiB (536,870,912 bytes), the existing minimum is 488.28125 MiB. Worker admission also requires learned or configured per-worker demand, fresh CPU observations and stable headroom. Unknown or invalid measurements never authorize launch.
+A live probe checks configured device identity, enablement and measured free VRAM. AMD SMI reports decimal MB; NVIDIA SMI reports binary MiB. The effective floor is the stricter of the per-device vendor-unit floor and the job reserve, including upward rounding when invoking the worker preflight. The default reserve is 1024 MiB (1,073,741,824 bytes); it is raised when needed so it stays at least 256 MiB above every selected device floor. Worker admission also requires learned or configured per-worker demand, fresh CPU observations and stable headroom. Unknown or invalid measurements never authorize launch.
 
 ## Read-only checks
 
@@ -26,7 +26,7 @@ Replace the BDF and backend with the actual local device. `--min-free` in this l
 
 - ARP preserves the inherited CPU affinity and accounts for external CPU load. It does not impose a CPU core split or stop external processes.
 - Active loss of reliable telemetry, true hardware faults and critical memory pressure are handled conservatively. Owned capacity failures have a distinct verified cooperative recovery path; never deliberately induce pressure on unrelated workloads.
-- The optional `arp-watchdog` command adds an explicitly selected cooperative runtime deadline. Normal ARP has no global runtime deadline. It is not a GPU safety bypass.
+- The optional `arp-watchdog` command adds an explicitly selected cooperative runtime deadline. It projects progress from the session's `completions.jsonl`, reports only Blender processes started by its own supervisor, and appends one line per sample to `external-telemetry.jsonl`. Normal ARP has no global runtime deadline. It is not a GPU safety bypass.
 - No portability claim beyond the documented Linux and supported Blender/Cycles scope. Native validation is needed on new hardware; no guarantee of interference-free concurrency is made.
 
 References: [Blender 4.5 GPU rendering](https://docs.blender.org/manual/en/4.5/render/cycles/gpu_rendering.html), [AMD SMI CLI](https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html), [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/).

@@ -2,6 +2,7 @@
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from arp import render_scheduler as rs
@@ -89,7 +90,8 @@ class MixedTests(unittest.TestCase):
         _, ledger, s = self.run_mixed(missing=True)
         self.assertIsNone(s['stop'])
         self.assertEqual({r['bdf'] for r in ledger.done.values()}, {A})
-        _, _, s = self.run_mixed(missing='active')
+        with patch('arp.render_elastic.TELEMETRY_GRACE_SECONDS', 0.):
+            _, _, s = self.run_mixed(missing='active')
         self.assertIn('telemetry unavailable', s['stop'])
 
     def test_exact_mixed_and_nvidia_only_warm_and_keep_the_layout(self):
@@ -111,7 +113,8 @@ class MixedTests(unittest.TestCase):
     def test_no_fake_release_or_retry_at_unchanged_headroom(self):
         h, ledger, s = self.run_mixed('optix-configure-oom', release=False)
         self.assertEqual(len(ledger.done), 60)
-        self.assertEqual(s['stop'], 'capacity-refusal resource release not confirmed')
+        self.assertIsNone(s['stop'])  # all frames validated; reported, not failed
+        self.assertTrue(s['worker_admission']['unconfirmed_refusal_pids'])
         self.assertEqual(s['worker_admission']['unconfirmed_releases'], [N])
         self.assertEqual(len(h.workers_by_bdf(N)), 1)
 

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -120,7 +121,8 @@ def build_parser():
     safety.add_argument('--gpu-recovery-cooldown-seconds', dest='worker_cooldown_seconds',
                         type=finite_float, help='per-GPU cooldown after release (config default 30); refusal release/headroom checks remain')
     safety.add_argument('--gpu-vram-reserve-mib', dest='worker_vram_reserve_bytes', type=mib_to_bytes,
-                        help='free VRAM reserve per GPU in MiB (fractional allowed; minimum 488.28125 MiB; config default 512 MiB)')
+                        help='free VRAM reserve per GPU in MiB (fractional allowed; config default 1024 MiB); '
+                             'raised to at least the largest device floor plus 256 MiB so a gentle drain band exists')
     safety.add_argument('--worker-vram-estimate-mib', dest='estimate_bytes', type=mib_to_bytes,
                         help='optional per-worker VRAM lower-bound estimate in MiB (fractional allowed; config default 0, learn from usage)')
     safety.add_argument('--min-host-available-ram-mib', dest='min_host_free_mib', type=int,
@@ -247,6 +249,21 @@ def arguments(argv=None):
         p.error(str(exc))
 
 
+DEFAULT_RESERVE_BYTES = 1024 * 2**20
+# Free VRAM between the reserve and the hard floor is the gentle-drain band:
+# no new leases, cooperative retirement after the scale-down delay. Below the
+# floor, owned workers are interrupted. Keep the band at least this wide.
+DRAIN_BAND_BYTES = 256 * 2**20
+
+
+def drain_band_reserve(a, policy):
+    """Effective reserve: configured value, raised to every selected floor + drain band."""
+    from arp.render_scheduler import Device
+    floors = [max(d.min_free_mib, a.min_free) * (10**6 if d.vendor == 'amd' else 2**20)
+              for d in map(Device.from_config, policy['devices']) if d.bdf in a.gpu_worker_layout]
+    return max([a.worker_vram_reserve_bytes] + [f + DRAIN_BAND_BYTES for f in floors])
+
+
 def check_keys(section, allowed, label):
     unknown = set(section) - set(allowed)
     if unknown:
@@ -331,7 +348,7 @@ def resolve(a):
     defaults = dict(width=render.get('width', 1280), height=render.get('height', 720),
                     samples=render.get('samples', 2), denoise=render.get('denoise', 'scene'),
                     min_host_free_mib=arp.get('min_host_available_ram_mib', 4096),
-                    worker_vram_reserve_bytes=arp.get('gpu_vram_reserve_bytes', 512 * 2**20),
+                    worker_vram_reserve_bytes=arp.get('gpu_vram_reserve_bytes', DEFAULT_RESERVE_BYTES),
                     estimate_bytes=arp.get('worker_vram_estimate_bytes', 0),
                     threads_per_worker=arp.get('threads_per_worker', 6),
                     cpu_admission_threshold=arp.get('cpu_admission_threshold_percent', 80),
@@ -376,5 +393,10 @@ def resolve(a):
                 raise ValueError(key.replace('_', '-') + ' outside supported finite range')
     if a.fps is not None and a.fps <= 0:
         raise ValueError('output-fps must be positive')
+    a.requested_reserve_bytes = a.worker_vram_reserve_bytes
+    a.worker_vram_reserve_bytes = drain_band_reserve(a, policy)
+    if a.worker_vram_reserve_bytes != a.requested_reserve_bytes:
+        print('VRAM_RESERVE_RAISED %d -> %d bytes (largest device floor + %d MiB drain band)' % (
+            a.requested_reserve_bytes, a.worker_vram_reserve_bytes, DRAIN_BAND_BYTES // 2**20), file=sys.stderr)
     a.admission = configured_admission(a, policy)
     return a, policy
