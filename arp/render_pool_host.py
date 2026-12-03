@@ -26,6 +26,7 @@ from arp import render_scheduler as rs
 from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
 from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
 from arp.render_gpu_gate import GpuUtilizationGate
+from arp.render_nvml import NvmlUtilization
 from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
 from arp.render_capacity import process_vram_snapshot, capacity_refusal
 from arp.render_cpu_gate import CpuAdmissionGate
@@ -471,7 +472,7 @@ def throughput_summary(completions, events, render_seconds):
 def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
              probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
              ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
-             admission=None):
+             admission=None, nvml_factory=NvmlUtilization):
     """Injectable probes and workers for local lifecycle tests, no hardware required."""
     sampler = sampler or CpuSampler()
     safety = safety or SafetyWatch(note)
@@ -545,6 +546,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     admission.gpu_gate = gpu_gate
     amd_layout = [b for b in admission.layout if b not in admission.optional_devices]
     gpu_samples_path = session/'gpu-samples.jsonl'
+    # NVIDIA utilization through NVML at the AMD cadence; nvidia-smi from the
+    # device probe (every device poll) only if NVML is unavailable.
+    nvml = nvml_factory(admission.optional_devices) if gpu_gate is not None and admission.optional_devices else None
+    if nvml is not None and not nvml.available:
+        note('NVML_UNAVAILABLE', nvml.error, 'NVIDIA utilization from nvidia-smi every device poll')
+    use_nvml = nvml is not None and nvml.available
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
     metrics_context = None
@@ -791,7 +798,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     for key, value in gpu_busy.items():
                         total, count = gpu_samples.get(key, (0., 0))
                         gpu_samples[key] = (total+value, count+1)
-                    if gpu_gate is not None:
+                    if gpu_gate is not None and not use_nvml:
                         received = time.monotonic()
                         for key in admission.optional_devices:
                             gpu_gate.add(key, received, gpu_busy.get(key))
@@ -800,7 +807,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     allowed, gpu_busy = {}, {}
                     snapshot_time = now
                     note('PROBE_FAILED', str(exc))
-                    if gpu_gate is not None:
+                    if gpu_gate is not None and not use_nvml:
                         for key in admission.optional_devices:
                             gpu_gate.invalidate(key)
                 have_snapshot = True
@@ -976,6 +983,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         busy_time, busy = time.monotonic(), amd_busy_percent(bdf)
                         gpu_gate.add(bdf, busy_time, busy)
                         record_gpu_sample(bdf, busy_time, busy, 'amdgpu sysfs')
+                    if use_nvml:
+                        for bdf in sorted(admission.optional_devices):
+                            busy_time, busy = time.monotonic(), nvml.read(bdf)
+                            gpu_gate.add(bdf, busy_time, busy)
+                            record_gpu_sample(bdf, busy_time, busy, 'nvml')
                 last_sample = now
             if now - last_feedback >= opts.feedback_seconds:
                 observation = weighted_observation(window, desired)
@@ -1103,6 +1115,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 break
             time.sleep(opts.poll)
     finally:
+        if nvml is not None:
+            nvml.close()
         try:
             cleanup_errors = []
             for worker in workers.values():
@@ -1221,7 +1235,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     gpu_admission=(dict(enabled=True, threshold_percent=gpu_gate.threshold,
                                         window_seconds=gpu_gate.window, max_age_seconds=gpu_gate.max_age,
                                         min_samples=gpu_gate.min_samples, amd_sample_interval_seconds=.5,
-                                        nvidia_sample_interval_seconds=opts.device_poll,
+                                        nvidia_source=('nvml' if use_nvml else 'nvidia-smi'
+                                                       if admission.optional_devices else None),
+                                        nvidia_sample_interval_seconds=(.5 if use_nvml else opts.device_poll),
                                         blocked_episodes=dict(gpu_gate.blocked_episodes),
                                         samples=str(gpu_samples_path) if gpu_samples_path.exists() else None)
                                    if gpu_gate is not None else dict(enabled=False)),

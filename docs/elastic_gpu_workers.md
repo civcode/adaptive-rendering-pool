@@ -102,8 +102,10 @@ normal final drain.
   `arp.gpu_admission_window_seconds`, default 10; not used for exact counts):
   another worker may start on a GPU that already has workers only while that GPU's
   filtered utilization is at or below the threshold. The filter is the mean of the
-  vendor's whole-GPU busy readings (amdgpu sysfs `gpu_busy_percent` every 0.5 s,
-  `nvidia-smi utilization.gpu` every device poll) over the trailing window, using
+  vendor's whole-GPU busy readings, both every 0.5 s (amdgpu sysfs
+  `gpu_busy_percent`; NVIDIA through NVML, `libnvidia-ml` from the driver, read-only
+  in-process; if NVML cannot be loaded, `nvidia-smi utilization.gpu` from the
+  device probe every device poll, noted as `NVML_UNAVAILABLE`) over the trailing window, using
   only readings since that GPU's last worker change (spawn, warm, drain, interrupt,
   exit), so each step waits a full window. Missing, stale (> 3 device polls, at
   least 6 s) or invalid readings block extra workers on that GPU (fail closed); the
