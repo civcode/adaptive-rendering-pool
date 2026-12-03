@@ -17,10 +17,13 @@ it can dominate the frame time (reports 0005–0006).
 
 `gpu` is a request. If Blender cannot load OIDN for that GPU, it denoises on the CPU
 without an error. Each worker therefore writes `runtime.json` after its first frame
-(requested and effective settings, plus the GPU runtime and OIDN libraries mapped into
-the process), and the manifest collects these under `worker_runtime`. A loaded
-`libOpenImageDenoise_device_hip` / `_cuda` module means GPU denoising on that backend.
-`--denoise` (`scene|on|off`) still decides whether denoising runs at all.
+(requested settings, resulting Cycles properties, and mapped GPU runtime and OIDN
+libraries), and the manifest collects these under `worker_runtime`. A mapped
+`libOpenImageDenoise_device_hip` / `_cuda` module only shows that it was loaded; it
+does not prove which device denoised the frame. Cycles can load a module while CPU
+denoising is selected. Use Cycles debug output or other device-level evidence to
+confirm execution. `--denoise` (`scene|on|off`) still decides whether denoising runs
+at all.
 
 ## Why HIP GPU denoising needs a dedicated runtime (Blender 4.5.17)
 
