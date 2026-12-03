@@ -118,6 +118,9 @@ def build_parser():
     safety = p.add_argument_group('admission and resource guards')
     safety.add_argument('--worker-admission-cpu-threshold-percent', dest='cpu_admission_threshold',
                         type=finite_float, help='inhibit new launches at or above rolling host CPU percent (config default 80); not a CPU cap or stop threshold')
+    safety.add_argument('--worker-marginal-gain-percent', dest='marginal_gain_percent', type=finite_float,
+                        help='keep an extra worker on a GPU only if that GPU\'s throughput rises by at least '
+                             'this percent, measured live against the other GPUs (config default 10; 0 disables)')
     safety.add_argument('--worker-scale-up-delay-seconds', dest='worker_scale_up_seconds',
                         type=finite_float, help='seconds of stable headroom before launch (config default 5)')
     safety.add_argument('--worker-scale-down-delay-seconds', dest='worker_scale_down_seconds',
@@ -141,7 +144,7 @@ def build_parser():
 JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise', 'denoise_device',
                'gpu_worker_limits', 'gpu_worker_counts'}
 JOB_INTEGERS = {'width', 'height', 'samples', 'threads_per_worker', 'min_host_available_ram_mib'}
-JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent',
+JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent', 'worker_marginal_gain_percent',
                'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds',
                'gpu_recovery_cooldown_seconds', 'gpu_vram_reserve_mib', 'worker_vram_estimate_mib'}
 LAYOUT_DESTS = ('max_workers_per_gpu', 'gpu_worker_limits', 'gpu_worker_counts')
@@ -335,7 +338,7 @@ def resolve(a):
     check_keys(arp, {'threads_per_worker', 'max_workers_per_gpu', 'cpu_admission_threshold_percent', 'note',
                      'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds', 'gpu_recovery_cooldown_seconds',
                      'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib',
-                     'hip_runtime_library_dir'}, 'arp')
+                     'hip_runtime_library_dir', 'marginal_gain_percent', 'marginal_gain_window_frames'}, 'arp')
     a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
@@ -389,6 +392,7 @@ def resolve(a):
                     estimate_bytes=arp.get('worker_vram_estimate_bytes', 0),
                     threads_per_worker=arp.get('threads_per_worker', 6),
                     cpu_admission_threshold=arp.get('cpu_admission_threshold_percent', 80),
+                    marginal_gain_percent=arp.get('marginal_gain_percent', 10),
                     worker_scale_up_seconds=arp.get('worker_scale_up_delay_seconds', 5.),
                     worker_scale_down_seconds=arp.get('worker_scale_down_delay_seconds', 3.),
                     worker_cooldown_seconds=arp.get('gpu_recovery_cooldown_seconds', 30.))
@@ -417,6 +421,14 @@ def resolve(a):
         raise ValueError('denoise must be scene, on or off')
     if any(v not in ('scene', 'gpu', 'cpu') for v in (a.denoise_device, defaults['denoise_device'])):
         raise ValueError('denoise-device must be scene, gpu or cpu')
+    window = arp.get('marginal_gain_window_frames', 8)
+    for value in (a.marginal_gain_percent, defaults['marginal_gain_percent']):
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1000:
+            raise ValueError('marginal gain percent must be within 0..1000 (0 disables)')
+    if type(window) is not int or not 2 <= window <= 1000:
+        raise ValueError('arp.marginal_gain_window_frames must be an integer within 2..1000')
+    a.marginal_gain = (dict(min_gain=a.marginal_gain_percent / 100, window_frames=window)
+                       if a.marginal_gain_percent > 0 else None)
     for key, low, high, inclusive in (
             ('cpu_admission_threshold', 0, 100, False),
             ('poll', 0, 1, False), ('device_poll', 0, 2, False),
