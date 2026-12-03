@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 from pathlib import Path
 
 from arp import render_scheduler as rs
@@ -17,7 +18,7 @@ POLICY = {'devices': [dict(name='HIP', bdf=A, backend='HIP', vendor='amd'),
 
 class MixedTests(unittest.TestCase):
     def run_mixed(self, kind=None, frame=None, missing=False, only=False, fault=False, release=True, exact=False,
-                  busy=None, gate=None):
+                  busy=None, gate=None, nvml=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         h = Harness(Path(tmp.name))
@@ -49,7 +50,8 @@ class MixedTests(unittest.TestCase):
                 return 'simulated NVRM Xid' if fault and h.workers_by_bdf(N) else None
         ledger, s = h.run(opts(layout=layout, gpu_admission=gate), free, n=60, process_probe=h.processes,
                           policy=POLICY, device_probe=probe, nvidia_probe=nv,
-                          admission_obj=c, safety=SimSafety())
+                          admission_obj=c, safety=SimSafety(),
+                          **({'nvml_factory': nvml} if nvml else {}))
         self.assertTrue(all(w.process.returncode is not None for w in h.spawned))
         self.assertFalse(ledger.leases)
         return h, ledger, s
@@ -63,13 +65,36 @@ class MixedTests(unittest.TestCase):
     def test_nvidia_utilization_comes_from_the_probe_and_amd_from_sysfs(self):
         import json
         gate = dict(threshold=90., window=.05)
-        h, ledger, s = self.run_mixed(busy={N: 97.}, gate=gate)
+        unavailable = lambda bdfs: SimpleNamespace(available=False, error='no NVML', close=lambda: None)
+        h, ledger, s = self.run_mixed(busy={N: 97.}, gate=gate, nvml=unavailable)
         self.assertIsNone(s['stop'])
         admission = s['worker_admission']
         self.assertTrue(admission['gpu_admission']['enabled'])
         rows = [json.loads(line) for line in Path(admission['gpu_admission']['samples']).read_text().splitlines()]
         self.assertTrue(any(r['bdf'] == N and r['source'] == 'nvidia-smi' and r['percent'] == 97. for r in rows))
         self.assertTrue(any(r['bdf'] == A and r['source'] == 'amdgpu sysfs' for r in rows))
+        self.assertEqual(admission['gpu_admission']['nvidia_source'], 'nvidia-smi')
+
+    def test_nvidia_utilization_from_nvml_when_available(self):
+        import json
+        closed = []
+        class Nvml:
+            available, error = True, None
+            def __init__(self, bdfs):
+                self.bdfs = set(bdfs)
+            def read(self, bdf):
+                return 41. if bdf in self.bdfs else None
+            def close(self):
+                closed.append(True)
+        h, ledger, s = self.run_mixed(busy={N: 97.}, gate=dict(threshold=90., window=.05), nvml=Nvml)
+        self.assertIsNone(s['stop'])
+        gate = s['worker_admission']['gpu_admission']
+        self.assertEqual((gate['nvidia_source'], gate['nvidia_sample_interval_seconds']), ('nvml', .5))
+        rows = [json.loads(line) for line in Path(gate['samples']).read_text().splitlines()]
+        nvidia = [r for r in rows if r['bdf'] == N]
+        self.assertTrue(nvidia)
+        self.assertTrue(all(r['source'] == 'nvml' and r['percent'] == 41. for r in nvidia))  # probe's 97 unused
+        self.assertEqual(closed, [True])
 
     def test_separate_memory_calibration(self):
         h, ledger, s = self.run_mixed()
