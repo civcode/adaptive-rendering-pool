@@ -250,7 +250,7 @@ def configured_admission(opts, policy):
             raise ValueError('ARP requires an enabled supported HIP or OptiX device: ' + bdf)
         if d.vendor == 'nvidia':
             nvidia.add(bdf)
-        floors[bdf] = max(d.min_free_mib, opts.min_free) * (MIB if d.vendor == 'nvidia' else 10**6)
+        floors[bdf] = max(d.min_free_mib, opts.min_free) * MIB
         groups[bdf] = d.backend.upper() + ':' + (d.name if d.vendor == 'amd' else bdf)
     return WorkerAdmission(layout, opts.estimate_bytes,
                            opts.worker_vram_reserve_bytes, floors,
@@ -274,7 +274,7 @@ def admission_record(opts, admission):
 
 
 def worker_command(opts, scene, device, threads, identity, directory, name):
-    unit = 10**6 if device.vendor == 'amd' else MIB
+    unit = MIB
     effective = max(opts.worker_vram_reserve_bytes, max(device.min_free_mib, opts.min_free)*unit)
     cmd = [opts.blender, *BLENDER_READ_ONLY, str(scene), '--python-exit-code', '1',
            '--python', str(PACKAGE/'render_worker.py'), '--',

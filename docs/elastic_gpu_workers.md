@@ -29,7 +29,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | --- | --- |
 | Configured scope | Enabled devices in a reviewed local policy; no preselected hardware |
 | Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
-| Live VRAM floor and reserve | 512 AMD MB / 512 NVIDIA MiB floor; default reserve 1024 MiB (1,073,741,824 bytes); the effective reserve is at least the largest selected device floor + 256 MiB (`VRAM_RESERVE_RAISED` on stderr when raised) |
+| Live VRAM floor and reserve | 512 MiB per-device floor (any vendor); default reserve 1024 MiB (1,073,741,824 bytes); the effective reserve is at least the largest selected device floor + 256 MiB (`VRAM_RESERVE_RAISED` on stderr when raised) |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
@@ -141,7 +141,7 @@ integer MiB (minimum 4096). Vendor device floors remain separate.
 
 `--config` selects a JSON file. The default is the reviewed per-user `arp/render_policy.json` under `$XDG_CONFIG_HOME` (or `~/.config`); otherwise the packaged [empty template](../arp/default_policy.json) is used. Generate a local policy using `arp --discover-devices` and enable only reviewed supported discrete devices. See [GPU discovery](gpu_rendering.md).
 `devices` sets exact BDFs, enabled backends and vendor-unit floors
-(`devices[].min_free_mib` is historically named; AMD means MB, NVIDIA MiB).
+(`devices[].min_free_mib` is binary MiB for every vendor).
 Floors cannot be set below 512. `arp` holds worker and resource defaults;
 `arp.gpu_vram_reserve_bytes` and `arp.worker_vram_estimate_bytes` remain in bytes. `render` holds resolution, samples
 and denoising defaults. CLI options override supported settings. Persistent

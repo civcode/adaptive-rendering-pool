@@ -259,7 +259,7 @@ DRAIN_BAND_BYTES = 256 * 2**20
 def drain_band_reserve(a, policy):
     """Effective reserve: configured value, raised to every selected floor + drain band."""
     from arp.render_scheduler import Device
-    floors = [max(d.min_free_mib, a.min_free) * (10**6 if d.vendor == 'amd' else 2**20)
+    floors = [max(d.min_free_mib, a.min_free) * 2**20
               for d in map(Device.from_config, policy['devices']) if d.bdf in a.gpu_worker_layout]
     return max([a.worker_vram_reserve_bytes] + [f + DRAIN_BAND_BYTES for f in floors])
 
@@ -316,7 +316,7 @@ def resolve(a):
             raise ValueError('unsupported ARP vendor/backend for ' + bdf)
         floor = raw.get('min_free_mib', 512)
         if type(floor) is not int or floor < 512:
-            raise ValueError('devices[].min_free_mib must be an integer >= 512 (AMD MB / NVIDIA MiB)')
+            raise ValueError('devices[].min_free_mib must be an integer >= 512 (MiB)')
     configured_ceiling = arp.get('max_workers_per_gpu', 3)
     if type(configured_ceiling) is not int and configured_ceiling != 'uncapped':
         raise ValueError('arp.max_workers_per_gpu must be a positive integer or uncapped')
@@ -371,7 +371,7 @@ def resolve(a):
     for key, (attr, default) in internal.items():
         setattr(a, attr, scheduling.get(key, default))
     for key, minimum in dict(width=1, height=1, samples=1, threads_per_worker=1, batch_frames=1,
-                             min_host_free_mib=4096, worker_vram_reserve_bytes=512000000,
+                             min_host_free_mib=4096, worker_vram_reserve_bytes=1,  # raised to floor + drain band later
                              estimate_bytes=0).items():
         for value in (getattr(a, key), defaults.get(key, getattr(a, key))):
             if type(value) is not int or value < minimum:

@@ -20,7 +20,7 @@ A, B = '0000:03:00.0', '0000:07:00.0'
 LAYOUT = {A: 3, B: 2}
 POLICY = {'devices': [dict(name=b, bdf=b, backend='HIP', vendor='amd', min_free_mib=512)
                       for b in LAYOUT]}
-DEVICES = {b: (rs.Device.from_config(raw), {'free_mib': 18000, 'unit': 'MB'})
+DEVICES = {b: (rs.Device.from_config(raw), {'free_mib': 18000, 'unit': 'MiB'})
            for b, raw in zip(LAYOUT, POLICY['devices'])}
 
 
@@ -249,7 +249,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                 atomic_json(w.directory/'capacity-refusal.json', dict(
                     worker=w.name, pid=w.process.pid, bdf=w.device.bdf, identity='identity',
                     token=0, kind='launch-preflight', detail=dict(
-                        bdf=w.device.bdf, free=4000, minimum_requested=5500, unit='MB', passes=False)))
+                        bdf=w.device.bdf, free=4000, minimum_requested=5500, unit='MiB', passes=False)))
                 w.process.returncode = 1
             return w
         self.launch = refuse_third
@@ -446,19 +446,20 @@ class LayoutCliTests(unittest.TestCase):
         device = configured_admission(o, policy)
         self.assertEqual(device.launch_floor(A), 5500000000)
         cmd = worker_command(o, 'x.blend', DEVICES[A][0], 12, 'id', Path('x'), 'w')
-        self.assertEqual(cmd[cmd.index('--launch-min-free')+1], '5500')
-        self.assertEqual(cmd[cmd.index('--min-free')+1], '2000')
+        # Worker thresholds are whole MiB, rounded up (5.5e9 B and 2e9 B).
+        self.assertEqual(cmd[cmd.index('--launch-min-free')+1], '5246')
+        self.assertEqual(cmd[cmd.index('--min-free')+1], '1908')
 
     def test_reserve_is_raised_to_floor_plus_drain_band(self):
         argv = self.argv()
         index = argv.index('--gpu-vram-reserve-mib')
         del argv[index:index+2]
-        banded = 512000000 + 256 * 2**20  # AMD floor 512 MB + 256 MiB drain band
+        banded = (512 + 256) * 2**20  # 512 MiB floor + 256 MiB drain band
         for extra, reserve, launch, floor in (
-                ([], banded, '4281', '781'),  # fixture policy still says 512 MiB
-                (['--gpu-vram-reserve-mib', '512'], banded, '4281', '781'),
-                (['--gpu-vram-reserve-mib', '488.28125'], banded, '4281', '781'),
-                (['--gpu-vram-reserve-mib', '1024'], 2**30, '4574', '1074')):
+                ([], banded, '4106', '768'),  # fixture policy still says 512 MiB
+                (['--gpu-vram-reserve-mib', '512'], banded, '4106', '768'),
+                (['--gpu-vram-reserve-mib', '488.28125'], banded, '4106', '768'),
+                (['--gpu-vram-reserve-mib', '1024'], 2**30, '4362', '1024')):
             with self.subTest(extra=extra):
                 o, policy = arguments(argv+extra)
                 self.assertEqual(o.worker_vram_reserve_bytes, reserve)
@@ -476,8 +477,8 @@ class LayoutCliTests(unittest.TestCase):
             custom.write_text(json.dumps(policy))
             o, policy = arguments(argv+['--config', str(custom)])
         # A higher device floor raises the job reserve to keep the drain band.
-        self.assertEqual(o.worker_vram_reserve_bytes, 1024000000 + 256 * 2**20)
-        self.assertEqual(configured_admission(o, policy).launch_floor(A), 3500000000 + 1024000000 + 256 * 2**20)
+        self.assertEqual(o.worker_vram_reserve_bytes, (1024 + 256) * 2**20)
+        self.assertEqual(configured_admission(o, policy).launch_floor(A), 3500000000 + (1024 + 256) * 2**20)
 
     def test_auto_layout_no_aggregate_ceiling_and_policy_still_enforced(self):
         argv = self.argv()
@@ -503,7 +504,7 @@ class LayoutCliTests(unittest.TestCase):
 
     def test_refuses_unsafe_or_conflicting_options(self):
         for extra in (['--workers', '3'], ['--cpu'], ['--allow-cpu'], ['--min-free', '511'],
-                      ['--gpu-vram-reserve-mib', '488'], ['--worker-vram-estimate-mib', '-1'],
+                      ['--gpu-vram-reserve-mib', '-1'], ['--worker-vram-estimate-mib', '-1'],
                       ['--resume'], ['--encode'], ['--frames', '1-4'], ['--poll', '10']):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 arguments(self.argv()+extra)

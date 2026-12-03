@@ -22,10 +22,10 @@ from arp.render_pool_host import Worker, run_pool, configured_admission
 A, B, N = '0000:03:00.0', '0000:07:00.0', '0000:04:00.0'
 AUTO = {A: None, B: None}
 FIXED = {A: 3, B: 2}
-FLOOR = 512_000_000
+FLOOR = 512 * 2**20
 POLICY = {'devices': [dict(name=b, bdf=b, backend='HIP', vendor='amd', min_free_mib=512)
                       for b in (A, B)]}
-DEVICES = {b: (rs.Device.from_config(raw), {'free_mib': 18000, 'unit': 'MB'})
+DEVICES = {b: (rs.Device.from_config(raw), {'free_mib': 18000, 'unit': 'MiB'})
            for b, raw in zip((A, B), POLICY['devices'])}
 
 
@@ -79,7 +79,7 @@ class SimProcess:
         self.backend = 'OPTIX' if bdf == N else 'HIP'
 
     def _reading(self):
-        return dict(bdf=self.bdf, unit='MiB' if self.backend == 'OPTIX' else 'MB',
+        return dict(bdf=self.bdf, unit='MiB',
                     backend='nvidia' if self.backend == 'OPTIX' else 'amd',
                     free=4000, minimum_requested=5500, passes=False)
 

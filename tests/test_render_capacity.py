@@ -27,7 +27,7 @@ class CapacityTests(unittest.TestCase):
             self.assertFalse(capacity_refusal(dict(row, **{key: 'wrong'}), **owned, returncode=1))
         self.assertFalse(capacity_refusal(dict(row, kind='unknown'), **owned, returncode=1))
         self.assertFalse(capacity_refusal(dict(row, detail='unknown GPU error'), **owned, returncode=1))
-        reading = dict(bdf=owned['bdf'], unit='MB', free=400, minimum_requested=512, passes=False)
+        reading = dict(bdf=owned['bdf'], unit='MiB', free=400, minimum_requested=512, passes=False)
         row = dict(owned, kind='batch-preflight', detail=reading)
         self.assertTrue(capacity_refusal(row, **owned, returncode=0))
         self.assertFalse(capacity_refusal(dict(row, detail=dict(reading, free=512)), **owned, returncode=0))
@@ -84,7 +84,7 @@ class InstalledAmdSmiSchemaTests(unittest.TestCase):
 
     def test_units_and_ambiguity_stay_strict(self):
         self.assertEqual(memory_bytes(dict(value=2048, unit='MiB')), 2048*2**20)
-        self.assertEqual(memory_bytes(dict(value=2048, unit='MB')), 2048*10**6)
+        self.assertEqual(memory_bytes(dict(value=2048, unit='MB')), 2048*2**20)  # amd-smi labels are binary
         self.assertEqual(memory_bytes(dict(value=2048, unit='petabytes')), None)
         self.assertEqual(memory_bytes(1234), 1234)
         entry = dict(process_info=dict(pid=7, memory_usage={}))

@@ -129,7 +129,7 @@ class RefusalRecoveryTests(unittest.TestCase):
         for text in ('hipErrorOutOfMemory', 'HIP error: Out of memory'):
             self.assertTrue(is_hip_oom(RuntimeError(text)), text)
         owned = dict(worker='w', pid=7, bdf=A, identity='i', token=2)
-        reading = dict(bdf=A, unit='MB', free=100, minimum_requested=512, passes=False)
+        reading = dict(bdf=A, unit='MiB', free=100, minimum_requested=512, passes=False)
         good = dict(owned, kind='batch-preflight', detail=reading)
         self.assertTrue(capacity_refusal(good, **owned, returncode=0))
         bad = {
@@ -328,9 +328,9 @@ class RefusalRecoveryTests(unittest.TestCase):
         c = admission(opts(), estimate=0, reserve=FLOOR)
         c.observe_peak(A, 3_000_000_000)
         self.assertEqual(c.required_bytes(B), 3_300_000_000)     # largest observed demand, both GPUs
-        self.assertEqual(c.launch_floor(A), 3_812_000_000)
-        self.assertTrue(c.can_warm(A, 3_812_000_000))
-        self.assertFalse(c.can_warm(A, 3_811_999_999))
+        self.assertEqual(c.launch_floor(A), 3_836_870_912)
+        self.assertTrue(c.can_warm(A, 3_836_870_912))
+        self.assertFalse(c.can_warm(A, 3_836_870_911))
         c.observe_peak(B, 900_000_000)                          # smaller peak never lowers the demand
         self.assertEqual(c.required_bytes(B), 3_300_000_000)
         c.observe_peak(B, 4_000_000_000)                        # a later increase raises it
@@ -341,9 +341,9 @@ class RefusalRecoveryTests(unittest.TestCase):
         c.confirm_release(A)
         self.assertEqual(c.await_release, set())
         self.assertFalse(c.can_start(A, 6_000_000_000))         # unchanged headroom: no retry
-        self.assertFalse(c.can_start(A, 6_511_999_999))
-        self.assertTrue(c.can_start(A, 6_512_000_000))          # one reserve above the failure point
-        self.assertFalse(c.can_warm(A, 3_811_999_999))          # launch floor still applies
+        self.assertFalse(c.can_start(A, 6_536_870_911))
+        self.assertTrue(c.can_start(A, 6_536_870_912))          # one reserve above the failure point
+        self.assertFalse(c.can_warm(A, 3_836_870_911))          # launch floor still applies
 
     def test_admission_cadence_override_changes_ramp_without_changing_other_rules(self):
         """The 10 s stable-headroom gate is what paces ARP growth; overriding it is measurable."""

@@ -177,8 +177,8 @@ def main():
                 raise ValueError('invalid device memory')
         except (OSError, ValueError):
             return preflight_gpu(a, a.min_free)
-        free = (total-used)/10**6
-        return dict(bdf=a.bdf, free=free, unit='MB', passes=free >= a.min_free,
+        free = (total-used)/MIB
+        return dict(bdf=a.bdf, free=free, unit='MiB', passes=free >= a.min_free,
                     minimum_requested=a.min_free, source='amdgpu sysfs')
 
     def render(frame, token=0):

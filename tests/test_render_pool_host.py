@@ -201,7 +201,7 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
         self.assertEqual(admission_record(a, c)['scale_up_seconds'], 2.)
         # The override changes cadence only: mode, layout, reserve and floors are unchanged.
         self.assertEqual(c.layout[A], None)
-        self.assertEqual(c.reserve, 512000000 + 256*2**20)
+        self.assertEqual(c.reserve, (512 + 256)*2**20)
 
     def test_zero_scale_up_is_accepted_and_still_serialised_by_calibration(self):
         a, _ = arguments(self.LAYOUT + ['--worker-scale-up-delay-seconds', '0'])
