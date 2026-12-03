@@ -1,0 +1,146 @@
+# Adaptive Rendering Pool (ARP)
+
+ARP is the GPU-only headless Cycles batch engine. It schedules complete canonical
+frames across enabled HIP and OptiX devices. It does not render on CPU, encode
+video, resume old jobs, manipulate affinity, or choose a fallback scheduler.
+
+## Run a fresh job
+
+```sh
+python3 scripts/adaptive-rendering-pool.py --help
+python3 scripts/adaptive-rendering-pool.py \
+  --blender /opt/blender/current/blender --scene scene.blend \
+  --output-dir out/shared/render --frames 1-240 --dry-run
+```
+
+Only `--scene`, `--output-dir` and `--frames` are required (Blender defaults to
+`blender` on PATH). Dry-run starts a read-only Blender inspector and lists live
+VRAM candidates; it does not start render workers or create an output directory.
+Repeat `--asset` only to supplement the [supported dependency inventory](arp_assets.md).
+Remove `--dry-run` to render. Invocation expresses the operator's intent; agent
+jobs still require authorization under the project workflow.
+
+ARP takes the per-user lock, checks its inherited CPU mask and fingerprints
+scene, resolved inputs, config, Blender executable and implementation. Outputs
+must pass full PNG decode, hash and worker/lease/device/thread-grant checks.
+`arp-2` manifests store the actual native asset inventory, not a declaration.
+They are not compatible with historical `arp-1` identities; no resume is offered.
+
+| Setting | Default |
+| --- | --- |
+| Configured scope | Both AMD HIP R9700s (`0000:03:00.0`, `0000:07:00.0`) and NVIDIA OptiX (`0000:04:00.0`) |
+| Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
+| Live VRAM floor and reserve | 512 AMD MB / 512 NVIDIA MiB; default reserve 512 MiB (536,870,912 bytes); minimum 488.28125 MiB |
+| Host available RAM floor | 4096 MiB |
+| Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
+| Rolling host CPU launch inhibit | 80%; no CPU-based stop |
+| Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata from timeline or 30 |
+
+`--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
+sets a uniform ceiling, or `--gpu-worker-limits BDF=N|uncapped,...` selects a subset
+and per-device ceilings. `uncapped` removes only the numerical ceiling. These
+options and `--gpu-worker-counts BDF=N,...` are mutually exclusive. Exact counts
+must be finite, and the frame set must contain at least one frame per worker.
+Exact mode uses the same admission engine and holds warmed workers until every
+requested slot has rendered one validated calibration frame; only then does
+ordinary dispatch begin. Warm-ups count toward the job, including when there
+are exactly as many frames as slots. An unsafe or lost layout stops incomplete
+rather than silently shrinking before drain. Failure to warm the next slot
+within 300 seconds plus the configured scale-up delay stops cooperatively; this
+is not an overall job timeout. There is no occupancy promise during startup or
+normal final drain.
+
+## Admission and safety
+
+- Exact PCI/vendor/backend identity and fresh resource checks govern admission.
+  Strata state is diagnostic only. No inference control or guarantee of
+  noninterference; do not deliberately induce memory pressure.
+- The CPU launch gate uses a time-weighted 3-second window on the inherited
+  allowed CPU set, sampled about every 0.5 s, with a 1.5 s maximum sample age.
+  Invalid/stale observations or load at/above the threshold inhibit new starts,
+  not existing workers' leases or grants. Set `--worker-admission-cpu-threshold-percent`
+  to change the launch gate. There is no separate external CPU target or CPU-driven
+  stop, retirement or grant change. Exact jobs can still time out waiting for safe
+  admission.
+- VRAM learning is per job and device/backend, using a conservative margin on
+  measured process peaks and startup device-free delta; equivalent configured
+  calibration groups can share measurements. `--worker-vram-estimate-mib` is an optional
+  lower-bound hint, not a hardcoded estimate or a reservation. Start one worker
+  at a time and validate its first frame and telemetry before further launches.
+  Require estimate plus effective reserve for spawn and first-frame dispatch,
+  and enforce the floor on later leases. Set `--gpu-vram-reserve-mib` to raise the
+  reserve (fractional MiB allowed, rounded up to whole bytes). Reset stable-headroom dwell on invalid
+  samples or calibration gaps. See [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
+- Ordinary elastic jobs avoid tail launches. Sustained moderate pressure drains
+  a worker; critical pressure interrupts affected owned workers, and unavailable
+  active telemetry or actual hardware faults stop conservatively. Verified
+  owned capacity refusals requeue unfinished leases and preserve healthy
+  workers in ordinary elastic jobs. Retry requires verified PID release,
+  cooldown and materially more free memory; other errors are not recoverable
+  OOMs. Cleanup is cooperative; no force kill.
+
+## Job JSON
+
+`--job-config job.json` accepts a flat JSON object, for example:
+
+```json
+{
+  "schema_version": 1,
+  "scene": "scene.blend",
+  "output_dir": "render",
+  "frames": "1-240",
+  "asset": ["textures"],
+  "samples": 16,
+  "worker_vram_estimate_mib": 0,
+  "gpu_vram_reserve_mib": 512,
+  "max_workers_per_gpu": 3
+}
+```
+
+Run `python3 scripts/adaptive-rendering-pool.py --job-config job.json`, or override
+individual values, e.g. `--job-config job.json --samples 8 --asset extras`.
+CLI-only `--scene scene.blend --output-dir render --frames 1-240` also works.
+Explicit CLI values override the job, then policy and built-in defaults apply.
+CLI assets replace the entire job array. A CLI worker constraint replaces the
+entire job constraint group; at most one constraint is allowed in either layer.
+Job keys are public option names in snake_case, except invocation-only `config`,
+`job_config`, `dry_run` and `help`. `schema_version` is optional integer 1.
+Unknown, duplicate, nested, null, nonfinite or incorrectly typed values are
+rejected; numeric strings are not numbers. Paths in the job are relative to the
+job file, including Blender paths containing a slash; bare Blender commands use
+PATH. CLI paths are relative to the current directory. No shell expansion occurs.
+The job is fingerprinted and checked with other inputs. `--dry-run` inspects
+without creating output; render-identity.json records resolved settings and input
+hashes. The retired `--worker-vram-estimate-bytes` and corresponding job key are
+not accepted. Both public VRAM settings are fractional MiB rounded upward to
+bytes; the worker hint defaults to zero and never caps allocation. Host RAM is
+integer MiB (minimum 4096). Vendor device floors remain separate.
+
+## Configuration v4
+
+`--config` selects a JSON file (default [`config/render_policy.json`](../config/render_policy.json)).
+`devices` sets exact BDFs, enabled backends and vendor-unit floors
+(`devices[].min_free_mib` is historically named; AMD means MB, NVIDIA MiB).
+Floors cannot be set below 512. `arp` holds worker and resource defaults;
+`arp.gpu_vram_reserve_bytes` and `arp.worker_vram_estimate_bytes` remain in bytes. `render` holds resolution, samples
+and denoising defaults. CLI options override supported settings. Persistent
+Data is always on. Unknown operational keys and unsafe ranges are rejected.
+
+Advanced timings belong in `scheduling`, not on the command line:
+
+| JSON key | Default |
+| --- | ---: |
+| `max_frames_per_batch` | 4 |
+| `target_batch_seconds` | 2 |
+| `supervisor_poll_interval_seconds` | 0.1 (max 1) |
+| `device_poll_interval_seconds` | 2 (max 2) |
+| `feedback_interval_seconds` | 2 |
+| `slot_relaunch_delay_seconds` | 2 |
+| `cooperative_stop_grace_seconds` | 150 |
+
+The slot delay is distinct from per-GPU recovery cooldown. The stop grace
+controls cooperative worker shutdown, not ordinary render duration.
+
+See [GPU preflight and independent tools](gpu_rendering.md), [benchmark evidence](arp_benchmarks.md),
+and [historical reproduction](../scripts/README.md#retired-drivers). No online FPS
+optimizer or claim of optimal worker count is implemented.

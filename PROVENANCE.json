@@ -1,0 +1,448 @@
+{
+  "schema_version": 1,
+  "source_repository": "https://github.com/civcode/visual-odometry-showcase.git",
+  "source_visibility": "private",
+  "source_commit": "ba07634afaef858ef1113ae7d48c312be36fb2a1",
+  "source_tree": "c6569b3690f9342ac3285e4bc63bafe7a19b159b",
+  "source_validation_report_commit": "4f505bbb2a87fabfaa8d3ab3453f1f5e8edf0f13",
+  "source_inventory_path": ".ai/arp-baseline-0026.json",
+  "source_validation": {
+    "tests_passed": 298,
+    "native_frames_verified": 48,
+    "workers": 4,
+    "gpus": 3,
+    "reserve_bytes": 536870912,
+    "verification": "Workstation agent reported; source tree and committed sanitized frame records inspected by Chat AI. Native tests have not been independently repeated in this repository."
+  },
+  "extraction": {
+    "destination_repository": "https://github.com/civcode/adaptive-rendering-pool",
+    "source_files": 41,
+    "byte_identical_files": 40,
+    "redactions": [
+      {
+        "path": "config/render_policy.json",
+        "reason": "Personal absolute workstation paths replaced with example placeholders and note clarified; numerical defaults, PCI BDFs and device policy unchanged.",
+        "source_git_blob_sha1": "a9dc0540508fb1c154b3f1207fc99721b608193e",
+        "destination_git_blob_sha1": "9e4b5a821f5f0387a9f0286e2301a581e0ce5d05"
+      }
+    ],
+    "notes": [
+      "No source history, private data, native logs, generated assets, original handoff files or benchmark archives copied.",
+      "SHA256 values are source inventory values, not independently recomputed by importer; destination blob IDs verified against source for unchanged files.",
+      "The original namespace, fixed hardware example, optional inference observation, timeline fallback and lock are retained pending portability work.",
+      "Mixed watchdog/search-runner regression file and historical research tools remain in source repository; selected runtime test subset is not the 298-test full source suite."
+    ]
+  },
+  "files": [
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "091b6513226e5b9588c6ac141650e3fce6f1931a",
+      "mode": "100644",
+      "source_path": "showcase/arp_cli.py",
+      "destination_path": "showcase/arp_cli.py",
+      "destination_git_blob_sha1": "091b6513226e5b9588c6ac141650e3fce6f1931a",
+      "byte_identical": true,
+      "source_sha256": "0e999a596774ac0d6f213eeaacf03d08d53b0aa225b60ecb22b47f28f7bede11"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "c31f3d6c93264125110e9cf7749441763eaae2ce",
+      "mode": "100644",
+      "source_path": "showcase/arp_inputs.py",
+      "destination_path": "showcase/arp_inputs.py",
+      "destination_git_blob_sha1": "c31f3d6c93264125110e9cf7749441763eaae2ce",
+      "byte_identical": true,
+      "source_sha256": "3ba215244d495de29a6b71b20e2f360d106b8fcd58357f667234f8f5d2d7ae93"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "8c10ddf779d27d8ea168f32882d2ec86e3f83300",
+      "mode": "100644",
+      "source_path": "showcase/render_capacity.py",
+      "destination_path": "showcase/render_capacity.py",
+      "destination_git_blob_sha1": "8c10ddf779d27d8ea168f32882d2ec86e3f83300",
+      "byte_identical": true,
+      "source_sha256": "3daf11b1fe35a962c1000479430f7b2b2f99d0629a203898bd2add2ff10caa93"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "9f1619be57e17a927788c775b5a67e667bb53496",
+      "mode": "100644",
+      "source_path": "showcase/render_cpu_gate.py",
+      "destination_path": "showcase/render_cpu_gate.py",
+      "destination_git_blob_sha1": "9f1619be57e17a927788c775b5a67e667bb53496",
+      "byte_identical": true,
+      "source_sha256": "4728496bbfee8b8a02d7fbd8e8aa1a5b574e6a6c7dd99821764d41d334b33f2a"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "3a49e098bd0da4e2416e58a48faf5f8a4202fab9",
+      "mode": "100644",
+      "source_path": "showcase/render_devices.py",
+      "destination_path": "showcase/render_devices.py",
+      "destination_git_blob_sha1": "3a49e098bd0da4e2416e58a48faf5f8a4202fab9",
+      "byte_identical": true,
+      "source_sha256": "d6d5f09b348f7c04291c35a78ddafe484bb0f24bc82937289fb391451542329d"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "32f9da54b5b5fb50cd64a19d596854ab68e89932",
+      "mode": "100644",
+      "source_path": "showcase/render_elastic.py",
+      "destination_path": "showcase/render_elastic.py",
+      "destination_git_blob_sha1": "32f9da54b5b5fb50cd64a19d596854ab68e89932",
+      "byte_identical": true,
+      "source_sha256": "51a84d5d578dec90b55ecfd28b0a0a3d5d1cee768c3e532e3a2c6cdc97f667ba"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "466fc4609c42b0baa3fc5f767147b56bdc13dc14",
+      "mode": "100644",
+      "source_path": "showcase/render_gpu_metrics.py",
+      "destination_path": "showcase/render_gpu_metrics.py",
+      "destination_git_blob_sha1": "466fc4609c42b0baa3fc5f767147b56bdc13dc14",
+      "byte_identical": true,
+      "source_sha256": "d3dc70dbfc0158aa69c1cd1661186ade4c32bcf594428547f1e51ffcec240794"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "638e0aa0e0bd44400ca7bb9d7c14e4ebb7823d1a",
+      "mode": "100644",
+      "source_path": "showcase/render_nvidia_telemetry.py",
+      "destination_path": "showcase/render_nvidia_telemetry.py",
+      "destination_git_blob_sha1": "638e0aa0e0bd44400ca7bb9d7c14e4ebb7823d1a",
+      "byte_identical": true,
+      "source_sha256": "3673de4842f43e31243cce83e511da69ebc9f6776a65b74c648870cecdca0575"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "2b431cbdb620107c13b13c92dc83054fec27c9ec",
+      "mode": "100644",
+      "source_path": "showcase/render_observation.py",
+      "destination_path": "showcase/render_observation.py",
+      "destination_git_blob_sha1": "2b431cbdb620107c13b13c92dc83054fec27c9ec",
+      "byte_identical": true,
+      "source_sha256": "39fe80b8959338c85c2df913aeb51801b11478cbe5e888f48b40c74067be3a6d"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "50a49941ea4c0b2ab103f6a5c609add71c8121eb",
+      "mode": "100644",
+      "source_path": "showcase/render_pool.py",
+      "destination_path": "showcase/render_pool.py",
+      "destination_git_blob_sha1": "50a49941ea4c0b2ab103f6a5c609add71c8121eb",
+      "byte_identical": true,
+      "source_sha256": "c82b669f058b977035d33fa7b65a50b4c9720af598b431adadcd760a8f698e66"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "c01122aabd3281b1dbaccd006f08039d0ce4bbc2",
+      "mode": "100644",
+      "source_path": "showcase/render_pool_host.py",
+      "destination_path": "showcase/render_pool_host.py",
+      "destination_git_blob_sha1": "c01122aabd3281b1dbaccd006f08039d0ce4bbc2",
+      "byte_identical": true,
+      "source_sha256": "6a131000697e74d89e03e25c843435900d75b149ba224960cdb831cec39bff7c"
+    },
+    {
+      "category": "runtime_module",
+      "git_blob_sha1": "b7e2783e9db56b7b1bebe18f6f98a32eaced6d16",
+      "mode": "100644",
+      "source_path": "showcase/render_scheduler.py",
+      "destination_path": "showcase/render_scheduler.py",
+      "destination_git_blob_sha1": "b7e2783e9db56b7b1bebe18f6f98a32eaced6d16",
+      "byte_identical": true,
+      "source_sha256": "88c02835e33d2517646cb8d2fdc82c768697a8664b2aee9802a3cad3b056ef0e"
+    },
+    {
+      "category": "runtime_entry_or_worker",
+      "git_blob_sha1": "2db54604e316b4d9be56828937cd8fd1aa991a5f",
+      "mode": "100755",
+      "source_path": "scripts/adaptive-rendering-pool.py",
+      "destination_path": "scripts/adaptive-rendering-pool.py",
+      "destination_git_blob_sha1": "2db54604e316b4d9be56828937cd8fd1aa991a5f",
+      "byte_identical": true,
+      "source_sha256": "e1ac72f91a3c625c884faab314ad075c387df5613dad6b53523b536cacf03231"
+    },
+    {
+      "category": "runtime_entry_or_worker",
+      "git_blob_sha1": "5457efcbaa4706de40743709021491ea77b86020",
+      "mode": "100644",
+      "source_path": "scripts/gpu_preflight.py",
+      "destination_path": "scripts/gpu_preflight.py",
+      "destination_git_blob_sha1": "5457efcbaa4706de40743709021491ea77b86020",
+      "byte_identical": true,
+      "source_sha256": "b8504828e6e08e5557028c9b64408a5717fa88e34b90801881bca0453a64ca43"
+    },
+    {
+      "category": "runtime_entry_or_worker",
+      "git_blob_sha1": "c3b3aaba638ff15e353cfa197f7cb3dfcab4ce40",
+      "mode": "100644",
+      "source_path": "scripts/render_worker.py",
+      "destination_path": "scripts/render_worker.py",
+      "destination_git_blob_sha1": "c3b3aaba638ff15e353cfa197f7cb3dfcab4ce40",
+      "byte_identical": true,
+      "source_sha256": "928794edf4037129db5515d3f875b70613a5c9fe36c09c5fccad5c3d895520f0"
+    },
+    {
+      "category": "runtime_entry_or_worker",
+      "git_blob_sha1": "9fd82e6fc838caa72ba47989b05b7592e5ebca4c",
+      "mode": "100644",
+      "source_path": "scripts/scan_arp_dependencies.py",
+      "destination_path": "scripts/scan_arp_dependencies.py",
+      "destination_git_blob_sha1": "9fd82e6fc838caa72ba47989b05b7592e5ebca4c",
+      "byte_identical": true,
+      "source_sha256": "ed237a30f0aa59feb32f6d5ef3285b89500b451190f16565c6523b975873f136"
+    },
+    {
+      "category": "optional_wrapper",
+      "git_blob_sha1": "b32dbed0084664eba3338c44c0eb52ec73aec150",
+      "mode": "100644",
+      "source_path": "scripts/render_pool_watchdog.py",
+      "destination_path": "scripts/render_pool_watchdog.py",
+      "destination_git_blob_sha1": "b32dbed0084664eba3338c44c0eb52ec73aec150",
+      "byte_identical": true,
+      "source_sha256": "749308deb163eade49d14e6978d608343981f4d74f4c08377c513b40a53b0556"
+    },
+    {
+      "category": "application_policy",
+      "git_blob_sha1": "a9dc0540508fb1c154b3f1207fc99721b608193e",
+      "mode": "100644",
+      "source_path": "config/render_policy.json",
+      "destination_path": "config/render_policy.json",
+      "destination_git_blob_sha1": "9e4b5a821f5f0387a9f0286e2301a581e0ce5d05",
+      "byte_identical": false,
+      "source_sha256": "86d7f73551a5acd8b89f30da6e78a50b263ca674457fb267596c5a6115eb84b4"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "5c8cb427b9c7de9e020dbd295d456f6cf3c45eb5",
+      "mode": "100644",
+      "source_path": "tests/arp_sim.py",
+      "destination_path": "tests/arp_sim.py",
+      "destination_git_blob_sha1": "5c8cb427b9c7de9e020dbd295d456f6cf3c45eb5",
+      "byte_identical": true,
+      "source_sha256": "831945bb7f94f52d5d181cc84db10ea07a1c29db459dd64c37b72a4c408feaf9"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "3e248173aefa27baea8cb4cf87d68664dfcb29a6",
+      "mode": "100644",
+      "source_path": "tests/fixtures/arp_dependency_scenes.py",
+      "destination_path": "tests/fixtures/arp_dependency_scenes.py",
+      "destination_git_blob_sha1": "3e248173aefa27baea8cb4cf87d68664dfcb29a6",
+      "byte_identical": true,
+      "source_sha256": "4539c77913ff12ec340175a5a91a46ac9ae4a57a119207f3513e4d50565bbce2"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "1f39d3f3c0382ad3241b69c8a46661cb21d35026",
+      "mode": "100644",
+      "source_path": "tests/test_arp_cli.py",
+      "destination_path": "tests/test_arp_cli.py",
+      "destination_git_blob_sha1": "1f39d3f3c0382ad3241b69c8a46661cb21d35026",
+      "byte_identical": true,
+      "source_sha256": "a373d9396912171b605fea6644d66739876605a7e93b98490ab619bc14e228c0"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "2f9d16efff52cfd9a2b36c438640c6218d73a6a3",
+      "mode": "100644",
+      "source_path": "tests/test_arp_inputs.py",
+      "destination_path": "tests/test_arp_inputs.py",
+      "destination_git_blob_sha1": "2f9d16efff52cfd9a2b36c438640c6218d73a6a3",
+      "byte_identical": true,
+      "source_sha256": "2e4d2744f489586fcfcfceb569dabc21728e25c6e8e6143a38969632e2dae26f"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "83539ef2cb6c79ae01cdc811332a21b38adab92b",
+      "mode": "100644",
+      "source_path": "tests/test_gpu_preflight.py",
+      "destination_path": "tests/test_gpu_preflight.py",
+      "destination_git_blob_sha1": "83539ef2cb6c79ae01cdc811332a21b38adab92b",
+      "byte_identical": true,
+      "source_sha256": "941072d8d64c69ce70dcd2abcd44909efc84405452ea6f2b5307edcda9a5e89d"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "77025f0b59797785eaa6721077ff88bb645b98a2",
+      "mode": "100644",
+      "source_path": "tests/test_render_arp_lifecycle.py",
+      "destination_path": "tests/test_render_arp_lifecycle.py",
+      "destination_git_blob_sha1": "77025f0b59797785eaa6721077ff88bb645b98a2",
+      "byte_identical": true,
+      "source_sha256": "80fa705cf77533c7fd0d0cd220006d3fbab6f03ea2ca51292a08e42949fb7a98"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "f68b918883798e1d152eacb205ed51a8e25bc868",
+      "mode": "100644",
+      "source_path": "tests/test_render_capacity.py",
+      "destination_path": "tests/test_render_capacity.py",
+      "destination_git_blob_sha1": "f68b918883798e1d152eacb205ed51a8e25bc868",
+      "byte_identical": true,
+      "source_sha256": "56f696f69d2e6a660d91239747bf19ac6035570da728459e401e29953589fd2e"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "97fb89910e0bb39dc450648bba48f1e73df57d3f",
+      "mode": "100644",
+      "source_path": "tests/test_render_cpu_gate.py",
+      "destination_path": "tests/test_render_cpu_gate.py",
+      "destination_git_blob_sha1": "97fb89910e0bb39dc450648bba48f1e73df57d3f",
+      "byte_identical": true,
+      "source_sha256": "08f7af786a1f64eb3212331d79a23cd87b6c9d4fab25a8834a978ead0062ad01"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "2a3848db42340426c62f982e47468092d1d8caf8",
+      "mode": "100644",
+      "source_path": "tests/test_render_cpu_gate_lifecycle.py",
+      "destination_path": "tests/test_render_cpu_gate_lifecycle.py",
+      "destination_git_blob_sha1": "2a3848db42340426c62f982e47468092d1d8caf8",
+      "byte_identical": true,
+      "source_sha256": "d58b9588d8ddb14e3aa96e638ed6b947f587b5a5bc5d9cb14c26f747a4a4cfbf"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "a0d93aa33e83240ea312e1cfb9990274b682b375",
+      "mode": "100644",
+      "source_path": "tests/test_render_devices.py",
+      "destination_path": "tests/test_render_devices.py",
+      "destination_git_blob_sha1": "a0d93aa33e83240ea312e1cfb9990274b682b375",
+      "byte_identical": true,
+      "source_sha256": "1d883d6dfbebec3f0648f3753a1060d18d8c42189550592ca93f00934218c701"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "a19113503d888e1216b6e033c81fa13ddd84fccf",
+      "mode": "100644",
+      "source_path": "tests/test_render_elastic.py",
+      "destination_path": "tests/test_render_elastic.py",
+      "destination_git_blob_sha1": "a19113503d888e1216b6e033c81fa13ddd84fccf",
+      "byte_identical": true,
+      "source_sha256": "0195bc55dd45ebc14b697aa150af4a395d5e24cb48b1407de38e888169691225"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "ad34304ccffcfdcdd4d27648be82bc3e695b8d70",
+      "mode": "100644",
+      "source_path": "tests/test_render_elastic_host.py",
+      "destination_path": "tests/test_render_elastic_host.py",
+      "destination_git_blob_sha1": "ad34304ccffcfdcdd4d27648be82bc3e695b8d70",
+      "byte_identical": true,
+      "source_sha256": "9be04f898621247d4821e703dcdb08fb2414bc482fca9908f2f8433e0bfd187b"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "213d8ba693cd674df81d6d46e44d4e62f88890f2",
+      "mode": "100644",
+      "source_path": "tests/test_render_gpu_metrics.py",
+      "destination_path": "tests/test_render_gpu_metrics.py",
+      "destination_git_blob_sha1": "213d8ba693cd674df81d6d46e44d4e62f88890f2",
+      "byte_identical": true,
+      "source_sha256": "0b5d0798703b658725a14c74fa5bfb7b925e5f7ecd9e54a2fe91d0acc8706f4a"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "1ecf517c2d2e4a3cf62dfd6e93376f57f3cd944f",
+      "mode": "100644",
+      "source_path": "tests/test_render_launch_environment.py",
+      "destination_path": "tests/test_render_launch_environment.py",
+      "destination_git_blob_sha1": "1ecf517c2d2e4a3cf62dfd6e93376f57f3cd944f",
+      "byte_identical": true,
+      "source_sha256": "7fdd7c4da5d594b229c214c71eef37b304ea9a3500fff1c92f4620c131fbaf0d"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "f321c08a9825f0977785affc9894700e231031ca",
+      "mode": "100644",
+      "source_path": "tests/test_render_mixed_arp.py",
+      "destination_path": "tests/test_render_mixed_arp.py",
+      "destination_git_blob_sha1": "f321c08a9825f0977785affc9894700e231031ca",
+      "byte_identical": true,
+      "source_sha256": "93c92181fb03379e290bb9948c2862eb2d56bfabce28fc14551347c452658e76"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "c9df03561f18070c62eea6dfbc847d15e574e114",
+      "mode": "100644",
+      "source_path": "tests/test_render_nvidia_telemetry.py",
+      "destination_path": "tests/test_render_nvidia_telemetry.py",
+      "destination_git_blob_sha1": "c9df03561f18070c62eea6dfbc847d15e574e114",
+      "byte_identical": true,
+      "source_sha256": "c83fca9b0ae81d21ffedea1ddb5489380c5aa9efebacab15eb69fbc977e78ea5"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "5758d87d5e7fb7db86731fb6ba38266af318f2ba",
+      "mode": "100644",
+      "source_path": "tests/test_render_pool.py",
+      "destination_path": "tests/test_render_pool.py",
+      "destination_git_blob_sha1": "5758d87d5e7fb7db86731fb6ba38266af318f2ba",
+      "byte_identical": true,
+      "source_sha256": "7f8ea640d9b9b94b1664df8340d03e18d99bd010e8ceb701a927366c6542d541"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "41ba2c018b487d42530f7572598a1999be6681e2",
+      "mode": "100644",
+      "source_path": "tests/test_render_pool_host.py",
+      "destination_path": "tests/test_render_pool_host.py",
+      "destination_git_blob_sha1": "41ba2c018b487d42530f7572598a1999be6681e2",
+      "byte_identical": true,
+      "source_sha256": "214463c4312711ce1912933fe8ad62b3f9be1390a43a230d45a17e7e8fcf3d73"
+    },
+    {
+      "category": "runtime_test_fixture",
+      "git_blob_sha1": "90247005dc99e53936e918b3538da396ecebe084",
+      "mode": "100644",
+      "source_path": "tests/test_render_scheduler.py",
+      "destination_path": "tests/test_render_scheduler.py",
+      "destination_git_blob_sha1": "90247005dc99e53936e918b3538da396ecebe084",
+      "byte_identical": true,
+      "source_sha256": "099c7426f6e4581e2bb83271d9acbd1886e5c4971f3db58dbc6bb707b1fd03e8"
+    },
+    {
+      "category": "context_documentation",
+      "git_blob_sha1": "0fc74eef9cf1f9c651b9c8c6a49cf989b8395a18",
+      "mode": "100644",
+      "source_path": "docs/arp_assets.md",
+      "destination_path": "docs/arp_assets.md",
+      "destination_git_blob_sha1": "0fc74eef9cf1f9c651b9c8c6a49cf989b8395a18",
+      "byte_identical": true,
+      "source_sha256": "267b2a817272f654ad7d69dcebe0c90090b9c1bbf7e8e20c076c6c6721e969ae"
+    },
+    {
+      "category": "context_documentation",
+      "git_blob_sha1": "bcfc5bb85a602fbf5b985f0e5f156d7d42ef6af8",
+      "mode": "100644",
+      "source_path": "docs/elastic_gpu_workers.md",
+      "destination_path": "docs/elastic_gpu_workers.md",
+      "destination_git_blob_sha1": "bcfc5bb85a602fbf5b985f0e5f156d7d42ef6af8",
+      "byte_identical": true,
+      "source_sha256": "53cff3e3a0e984dbe8a7ebb8b7a5ad61f7840eb17ffe254c32e4f8bafa6ba51f"
+    },
+    {
+      "category": "context_documentation",
+      "git_blob_sha1": "ae0161ef1cd1343911789a73768a0036f8827c46",
+      "mode": "100644",
+      "source_path": "docs/gpu_rendering.md",
+      "destination_path": "docs/gpu_rendering.md",
+      "destination_git_blob_sha1": "ae0161ef1cd1343911789a73768a0036f8827c46",
+      "byte_identical": true,
+      "source_sha256": "de829ca6811684a9d658ada3569237486c6aa13628f5a11cc7bfba293a7ca5e5"
+    },
+    {
+      "category": "context_documentation",
+      "git_blob_sha1": "26ed3d51d7257aacce9294ee969e584175fd7a57",
+      "mode": "100644",
+      "source_path": "docs/nvidia_arp_telemetry.md",
+      "destination_path": "docs/nvidia_arp_telemetry.md",
+      "destination_git_blob_sha1": "26ed3d51d7257aacce9294ee969e584175fd7a57",
+      "byte_identical": true,
+      "source_sha256": "91ae80b410d578c71dcf758465323b130f4bff7686084014abcbd06a03e83b00"
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+"""ARP CLI resolution, cadence and per-user lock tests."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from showcase.arp_cli import arguments
+from showcase.render_pool_host import admission_record, configured_admission, pool_lock
+
+ROOT = Path(__file__).resolve().parents[1]
+A, B, RTX = '0000:03:00.0', '0000:07:00.0', '0000:04:00.0'
+
+
+class LockTests(unittest.TestCase):
+    def test_lock_excludes_second_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'pool.lock'
+            with pool_lock(path):
+                with self.assertRaises(RuntimeError):
+                    with pool_lock(path):
+                        pass
+            with pool_lock(path):
+                pass
+
+
+class DefaultsTests(unittest.TestCase):
+    def test_default_arp_on_fresh_job(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-8', '--output-dir', 'x']
+        a, policy = arguments(argv)
+        c = configured_admission(a, policy)
+        self.assertEqual(admission_record(a, c)['mode'], 'elastic')
+        self.assertEqual(c.layout, {A: 3, B: 3, RTX: 3})
+        self.assertEqual(a.admission.total_limit, 9)
+        self.assertEqual(a.cpu_admission_threshold, 80)
+        self.assertEqual(admission_record(a, c)['cpu_admission_threshold_percent'], 80)
+        self.assertEqual((c.estimate, c.reserve, c.up, c.down, c.cooldown),
+                         (0, 536870912, 5., 3., 30.))
+        self.assertEqual((a.threads_per_worker, a.persistent_data),
+                         (6, 'on'))
+        self.assertEqual(a.min_host_free_mib, 4096)
+
+
+    def test_arp_cpu_launch_threshold_is_independent_and_no_stop_target(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-240', '--output-dir', 'x']
+        for extra, expected in (([], 80), (['--worker-admission-cpu-threshold-percent', '85'], 85)):
+            with self.subTest(extra=extra):
+                a, policy = arguments(argv+extra)
+                self.assertFalse(hasattr(a, 'cpu_target'))
+                self.assertEqual(admission_record(a, configured_admission(a, policy))
+                                 ['cpu_admission_threshold_percent'], expected)
+        for value in ('0', '-1', '101', 'nan', 'inf'):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                arguments(argv+['--worker-admission-cpu-threshold-percent', value])
+        with self.assertRaises(SystemExit):
+            arguments(argv+['--cpu-target', '90'])
+        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'policy.json'
+            for value, expected in ((None, 80), (85, 85)):
+                if value is None:
+                    policy['arp'].pop('cpu_admission_threshold_percent', None)
+                else:
+                    policy['arp']['cpu_admission_threshold_percent'] = value
+                path.write_text(json.dumps(policy))
+                a, _ = arguments(argv+['--config', str(path)])
+                self.assertEqual(a.cpu_admission_threshold, expected)
+
+    def test_auto_arp_worker_ceiling_and_grant_cli_overrides(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-240', '--output-dir', 'x']
+        for value, expected in (('2', 2), ('4', 4), ('uncapped', None)):
+            for grant in (4, 6, 8):
+                with self.subTest(value=value, grant=grant):
+                    a, policy = arguments(argv+['--max-workers-per-gpu', value,
+                                                '--threads-per-worker', str(grant)])
+                    c = configured_admission(a, policy)
+                    self.assertEqual(c.layout, {A: expected, B: expected, RTX: expected})
+                    self.assertEqual(admission_record(a, c)['mode'], 'elastic')
+                    self.assertEqual(a.admission.total_limit, None if expected is None else 3*expected)
+                    self.assertEqual(a.threads_per_worker, grant)
+        a, policy = arguments(argv+['--threads-per-worker', '4'])
+        self.assertEqual(configured_admission(a, policy).layout, {A: 3, B: 3, RTX: 3})
+        self.assertEqual(a.threads_per_worker, 4)
+        for flag, values in (('--max-workers-per-gpu', ('0', '-1', '1.5', 'none')),
+                             ('--threads-per-worker', ('0', '-1', '1.5'))):
+            for value in values:
+                with self.subTest(flag=flag, value=value), self.assertRaises(SystemExit):
+                    arguments(argv+[flag, value])
+        for extra in (['--render-pool', 'legacy'], ['--cpu'], ['--workers', '1'],
+                      ['--gpu-worker-limits', A+'=uncapped,'+B+'=uncapped']):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                arguments(argv+['--max-workers-per-gpu', '4']+extra)
+        with self.assertRaises(SystemExit):
+            arguments(argv[:-1]+['--max-workers-per-gpu', '4'])
+    def test_auto_arp_worker_ceiling_policy_override_and_fallback(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-240', '--output-dir', 'x']
+        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_path = Path(tmp)/'policy.json'
+            for value, expected in ((None, 3), (2, 2), ('uncapped', None)):
+                with self.subTest(value=value):
+                    if value is None:
+                        policy['arp'].pop('max_workers_per_gpu', None)
+                    else:
+                        policy['arp']['max_workers_per_gpu'] = value
+                    policy['arp']['threads_per_worker'] = 8
+                    policy_path.write_text(json.dumps(policy))
+                    a, p = arguments(argv+['--config', str(policy_path)])
+                    self.assertEqual(configured_admission(a, p).layout,
+                                     {A: expected, B: expected, RTX: expected})
+                    self.assertEqual(a.threads_per_worker, 8)
+                    a, p = arguments(argv+['--config', str(policy_path),
+                                          '--max-workers-per-gpu', '4',
+                                          '--threads-per-worker', '4'])
+                    self.assertEqual(configured_admission(a, p).layout, {A: 4, B: 4, RTX: 4})
+                    self.assertEqual(a.threads_per_worker, 4)
+            for value in (0, -1, True, 2.5, None, '3'):
+                with self.subTest(invalid=value), self.assertRaises(SystemExit):
+                    policy['arp']['max_workers_per_gpu'] = value
+                    policy_path.write_text(json.dumps(policy))
+                    arguments(argv+['--config', str(policy_path)])
+
+    def test_explicit_elastic_layout_overrides_default_worker_ceiling(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-240', '--output-dir', 'x', '--threads-per-worker', '6',
+                '--min-host-available-ram-mib', '4096']
+        for layout, expected in ((A+'=4,'+B+'=2', {A: 4, B: 2}),
+                                 (A+'=uncapped,'+B+'=uncapped', {A: None, B: None})):
+            a, policy = arguments(argv+['--gpu-worker-limits', layout])
+            self.assertEqual(configured_admission(a, policy).layout, expected)
+
+    def test_auto_arp_policy_override_and_missing_grant_fallback(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-8', '--output-dir', 'x']
+        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_path = Path(tmp)/'policy.json'
+            for grant, expected in ((None, 6), (12, 12)):
+                if grant is None:
+                    policy['arp'].pop('threads_per_worker', None)
+                else:
+                    policy['arp']['threads_per_worker'] = grant
+                policy_path.write_text(json.dumps(policy))
+                a, _ = arguments(argv+['--config', str(policy_path)])
+                self.assertEqual(a.threads_per_worker, expected)
+
+    def test_legacy_and_explicit_controls_not_reinterpreted(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-8', '--output-dir', 'x']
+        # Retired controls must not change engine selection.
+        for extra in (['--render-pool', 'legacy'], ['--cpu'], ['--cpu-only'],
+                      ['--workers', '1'], ['--resume'], ['--encode'],
+                      ['--thread-mode', 'adaptive'], ['--persistent-data', 'off'],
+                      ['--no-cpu', '--thread-mode', 'fixed', '--threads-per-worker', '8']):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                arguments(argv+extra)
+        for incomplete in (argv[:-1], argv[:-2]):
+            with self.assertRaises(SystemExit):
+                arguments(incomplete)
+
+    def test_auto_arp_keeps_explicit_safety_controls(self):
+        argv = ['--scene', 'x.blend', '--frames', '1-8', '--output-dir', 'x']
+        a, policy = arguments(argv+['--worker-scale-up-delay-seconds', '2'])
+        self.assertEqual(configured_admission(a, policy).up, 2.)
+        a, policy = arguments(argv+['--worker-scale-up-delay-seconds', '0'])
+        self.assertEqual(configured_admission(a, policy).up, 0.)
+        for extra in (['--min-free', '511'], ['--min-host-available-ram-mib', '2048']):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                arguments(argv+extra)
+
+
+
+class ElasticAdmissionCadenceTests(unittest.TestCase):
+    """Delivered elastic cadence stays default; the CLI override reaches the admission policy."""
+
+    LAYOUT = ['--scene', 'x.blend', '--frames', '1-120', '--output-dir', 'x',
+              '--min-host-available-ram-mib', '4096', '--threads-per-worker', '12',
+              '--gpu-vram-reserve-mib', '488.28125',
+              '--gpu-worker-limits', '0000:03:00.0=uncapped,0000:07:00.0=uncapped']
+    POLICY = {'devices': [dict(name='gpu0', bdf='0000:03:00.0', backend='HIP', vendor='amd',
+                               min_free_mib=512, enabled=True),
+                          dict(name='gpu1', bdf='0000:07:00.0', backend='HIP', vendor='amd',
+                               min_free_mib=512, enabled=True)],
+              'strata_identity': {'engine_executables': ['/no/strata']}}
+
+    def admission(self, opts):
+        return configured_admission(opts, self.POLICY)
+
+    def test_defaults_are_the_delivered_cadence(self):
+        from showcase.render_pool_host import admission_record
+        a, policy = arguments(self.LAYOUT)
+        self.assertEqual((a.worker_scale_up_seconds, a.worker_scale_down_seconds,
+                          a.worker_cooldown_seconds), (5., 3., 30.))
+        c = self.admission(a)
+        self.assertEqual((c.up, c.down, c.cooldown), (5., 3., 30.))
+        record = admission_record(a, c)
+        self.assertEqual((record['scale_up_seconds'], record['scale_down_seconds'],
+                          record['cooldown_seconds']), (5., 3., 30.))
+
+    def test_overrides_reach_the_admission_policy_and_manifest_record(self):
+        from showcase.render_pool_host import admission_record
+        a, _ = arguments(self.LAYOUT + ['--worker-scale-up-delay-seconds', '2', '--worker-scale-down-delay-seconds',
+                                        '1.5', '--gpu-recovery-cooldown-seconds', '4'])
+        c = self.admission(a)
+        self.assertEqual((c.up, c.down, c.cooldown), (2., 1.5, 4.))
+        self.assertEqual(admission_record(a, c)['scale_up_seconds'], 2.)
+        # The override changes cadence only: mode, layout, reserve and floors are unchanged.
+        self.assertEqual(c.layout[A], None)
+        self.assertEqual(c.reserve, 512000000)
+
+    def test_zero_scale_up_is_accepted_and_still_serialised_by_calibration(self):
+        a, _ = arguments(self.LAYOUT + ['--worker-scale-up-delay-seconds', '0'])
+        c = self.admission(a)
+        self.assertEqual(c.up, 0.)
+
+
+    def test_invalid_cadence_values_are_rejected(self):
+        for extra in (['--worker-scale-up-delay-seconds', '-1'], ['--worker-scale-up-delay-seconds', 'nan'],
+                      ['--worker-scale-up-delay-seconds', 'inf'], ['--worker-scale-down-delay-seconds', '-0.5'],
+                      ['--worker-scale-down-delay-seconds', '301'], ['--gpu-recovery-cooldown-seconds', 'nan'],
+                      ['--gpu-recovery-cooldown-seconds', '-1']):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                arguments(self.LAYOUT + extra)

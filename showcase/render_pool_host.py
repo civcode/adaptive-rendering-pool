@@ -1,0 +1,1172 @@
+"""GPU-only ARP supervisor; no Blender imports on the host.
+
+Linux read-only telemetry, complete-frame leases and cooperative shutdown.
+"""
+from collections import Counter, deque
+from copy import copy
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+from showcase import render_scheduler as rs
+from showcase.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
+from showcase.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
+from showcase.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
+from showcase.render_capacity import process_vram_snapshot, capacity_refusal
+from showcase.render_cpu_gate import CpuAdmissionGate
+from showcase.render_gpu_metrics import sample_devices
+from showcase.render_pool import (
+    CpuSampler, Ledger, atomic_json, validate_record,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+@contextmanager
+def pool_lock(path):
+    """The lock is inherited by children so a surviving worker blocks another pool."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('another render pool owns the per-user lock') from exc
+        yield handle.fileno()
+        # Do not explicitly unlock while any child may still hold the shared fd.
+
+
+def bounded_run(args, **kwargs):
+    kwargs['timeout'] = min(3, kwargs.get('timeout', 3))
+    kwargs['check'] = True
+    return subprocess.run(args, **kwargs)
+
+
+def probe_devices(policy, detection, minimum, note):
+    """Fresh vendor inventory; failures exclude affected devices, never guess."""
+    measured = {}
+    enabled_vendors = {d['vendor'] for d in policy['devices'] if d.get('enabled', True)}
+    for vendor, probe in (('amd', rs.amd_measurements), ('nvidia', rs.nvidia_measurements)):
+        if vendor not in enabled_vendors:
+            continue
+        try:
+            measured[vendor] = probe(bounded_run)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            note('PROBE_UNAVAILABLE', vendor, str(exc))
+            measured[vendor] = []
+    allowed, _ = rs.eligibility(policy, detection, measured)
+    allowed = {d.bdf: (d, m) for d, _, m in allowed
+               if m['free_mib'] >= max(minimum, d.min_free_mib)}
+    busy = {}
+    for key, (d, _) in allowed.items():
+        if d.vendor == 'amd':
+            try:
+                value = float((Path('/sys/bus/pci/devices') / key / 'gpu_busy_percent').read_text())
+                if 0 <= value <= 100:
+                    busy[key] = value
+            except (OSError, ValueError):
+                pass
+    if any(d.vendor == 'nvidia' for d, _ in allowed.values()):
+        try:
+            result = bounded_run(['nvidia-smi', '--query-gpu=pci.bus_id,utilization.gpu',
+                                  '--format=csv,noheader,nounits'], capture_output=True, text=True)
+            for line in result.stdout.splitlines():
+                bus, value = line.split(',')
+                key = rs.normalize_bdf(bus)
+                value = float(value)
+                if key in allowed and 0 <= value <= 100:
+                    busy[key] = value
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return allowed, busy
+
+
+def observe_strata(policy, detect):
+    """Optional observation for ARP measurement, never a resource admission condition."""
+    try:
+        return detect(policy)
+    except Exception as exc:
+        result = rs.Detection(rs.UNKNOWN)
+        result.evidence.append('optional Strata observation unavailable: ' + str(exc))
+        return result
+
+
+def arp_device(device):
+    return device.enabled and ((device.vendor == 'amd' and device.backend.upper() == 'HIP'
+                                and not device.excluded_when)
+                               or (device.vendor == 'nvidia' and device.backend.upper() == 'OPTIX'
+                                   and not set(device.excluded_when) - {'strata_present_or_unknown'}))
+
+
+def arp_layout_policy(policy, layout):
+    """Scope inventory to supported devices; ignore only the retired inference exclusion."""
+    return dict(policy, devices=[dict(d, excluded_when=[]) for d in policy['devices']
+                                  if rs.normalize_bdf(d['bdf']) in layout and arp_device(rs.Device.from_config(d))])
+
+
+def host_free_mib():
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) / 1024
+    raise RuntimeError('cannot determine available host RAM')
+
+
+class SafetyWatch:
+    """Best-effort read-only detection of explicit project safety-stop signals.
+
+    Missing journal access is reported, not interpreted as proof of health.
+    """
+    fault = re.compile(
+        r'(?:amdgpu|NVRM|GPU|VRAM|GFX|PCIe).{0,180}'
+        r'(?:GPU reset|resetting GPU|thermal shutdown|critical temperature|'
+        r'uncorrectable (?:memory|ECC|hardware)|fatal hardware error)'
+        r'|NVRM:.*\bXid\b|(?:I/O error|Buffer I/O error|blk_update_request: I/O error)', re.I)
+
+    def __init__(self, note):
+        self.started = int(time.time())
+        self.note = note
+        self.last = 0.
+        self.warned = False
+
+    def check(self, devices):
+        for d in devices:
+            if d is None:
+                continue
+            root = Path('/sys/bus/pci/devices') / d.bdf / 'hwmon'
+            for alarm in root.glob('hwmon*/temp*_crit_alarm'):
+                try:
+                    if alarm.read_text().strip() == '1':
+                        return 'critical temperature alarm: ' + str(alarm)
+                except OSError:
+                    pass
+        now = time.monotonic()
+        if now - self.last < 5:
+            return None
+        self.last = now
+        try:
+            result = bounded_run(['journalctl', '-k', '--since', '@%d' % self.started,
+                                  '--no-pager', '-o', 'cat'], capture_output=True, text=True)
+            if result.stderr.strip() and 'permission' in result.stderr.lower():
+                raise RuntimeError(result.stderr.strip())
+            for line in result.stdout.splitlines():
+                if self.fault.search(line):
+                    return line
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if not self.warned:
+                self.note('SAFETY_MONITOR_LIMIT', str(exc))
+                self.warned = True
+        return None
+
+
+@dataclass
+class Worker:
+    key: str
+    name: str
+    device: object
+    directory: Path
+    process: object
+    log: object
+    token: int = 0
+    lease_token: int = 0
+    stop_at: float | None = None
+    stop_stage: int = 0
+    reason: str = ''
+    completed: int = 0
+
+    @property
+    def assignment(self):
+        return self.directory / 'assignment.json'
+
+    @property
+    def status(self):
+        return read_json(self.directory / 'status.json', {}) or {}
+
+    def request_stop(self, reason):
+        if self.stop_at is None:
+            self.token += 1
+            atomic_json(self.assignment, dict(action='stop', token=self.token))
+            self.stop_at = time.monotonic()
+            self.reason = reason
+
+    def advance_stop(self, grace):
+        """Escalate only our own explicitly stopping process, never SIGKILL."""
+        if self.stop_at is None or self.process.poll() is not None:
+            return
+        elapsed = time.monotonic() - self.stop_at
+        if self.stop_stage == 0 and elapsed >= grace:
+            try:
+                self.process.send_signal(signal.SIGINT)
+            except ProcessLookupError:
+                return
+            self.stop_stage = 1
+        elif self.stop_stage == 1 and elapsed >= grace + 60:
+            try:
+                self.process.send_signal(signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            self.stop_stage = 2
+        elif self.stop_stage == 2 and elapsed >= grace + 120:
+            raise RuntimeError('worker did not exit cooperatively: ' + self.name)
+
+
+def configured_admission(opts, policy):
+    layout = opts.gpu_worker_layout
+    floors, groups, nvidia = {}, {}, set()
+    configured = [rs.Device.from_config(d) for d in policy['devices']]
+    for bdf in layout:
+        matches = [d for d in configured if d.bdf == bdf]
+        if len(matches) != 1:
+            raise ValueError('worker layout requires a unique exact GPU BDF: ' + bdf)
+        d = matches[0]
+        if not arp_device(d):
+            raise ValueError('ARP requires an enabled supported HIP or OptiX device: ' + bdf)
+        if d.vendor == 'nvidia':
+            nvidia.add(bdf)
+        floors[bdf] = max(d.min_free_mib, opts.min_free) * (MIB if d.vendor == 'nvidia' else 10**6)
+        groups[bdf] = d.backend.upper() + ':' + (d.name if d.vendor == 'amd' else bdf)
+    return WorkerAdmission(layout, opts.estimate_bytes,
+                           opts.worker_vram_reserve_bytes, floors,
+                           calibration_groups=groups, optional_devices=nvidia,
+                           up=opts.worker_scale_up_seconds, down=opts.worker_scale_down_seconds,
+                           cooldown=opts.worker_cooldown_seconds,
+                           required=getattr(opts, 'require_layout', False))
+
+
+def admission_record(opts, admission):
+    return dict(mode='elastic', layout=admission.layout, required=admission.required,
+                exact_progress_timeout_seconds=admission.progress_timeout if admission.required else None,
+                estimate_bytes=admission.estimate, reserve_bytes=admission.reserve,
+                floor_bytes=admission.floors, scale_up_seconds=admission.up,
+                scale_down_seconds=admission.down, cooldown_seconds=admission.cooldown,
+                poll_seconds=opts.poll, device_poll_seconds=opts.device_poll,
+                stop_grace_seconds=opts.stop_grace,
+                cpu_admission_threshold_percent=opts.cpu_admission_threshold)
+
+
+def worker_command(opts, scene, device, threads, identity, directory, name):
+    unit = 10**6 if device.vendor == 'amd' else MIB
+    effective = max(opts.worker_vram_reserve_bytes, max(device.min_free_mib, opts.min_free)*unit)
+    cmd = [opts.blender, *BLENDER_READ_ONLY, str(scene), '--python-exit-code', '1',
+           '--python', str(ROOT/'scripts/render_worker.py'), '--',
+           '--device', device.backend.lower(), '--threads', str(threads),
+           '--samples', str(opts.samples), '--width', str(opts.width), '--height', str(opts.height),
+           '--denoise', opts.denoise, '--persistent-data', opts.persistent_data,
+           '--output', str(directory), '--worker', name,
+           '--identity', identity, '--parent-pid', str(os.getpid()),
+           '--assignment', str(directory/'assignment.json'),
+           '--status', str(directory/'status.json'),
+           '--poll-seconds', str(min(.2, opts.poll)),
+           '--bdf', device.bdf,
+           '--min-free', str((effective + unit-1)//unit),
+           '--launch-min-free', str((opts.estimate_bytes + effective + unit-1)//unit),
+           '--preflight-per-batch', '--elastic-admission']
+    if device.vendor == 'nvidia':
+        cmd += ['--gpu-uuid', opts.gpu_uuid]
+    return cmd
+
+
+def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
+    name = key.replace(':', '').replace('.', '').replace('#', '-slot') + '-' + uuid.uuid4().hex[:12]
+    directory = session / ('worker-' + name)
+    directory.mkdir()
+    atomic_json(directory/'assignment.json', dict(action='wait', token=0))
+    cmd = worker_command(opts, scene, device, max(1, threads), identity, directory, name)
+    log = (directory/'render-log.txt').open('wb')
+    try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                pass_fds=(lock_fd,), start_new_session=True)
+    except BaseException:
+        log.close()
+        raise
+    note('SPAWN', key, 'pid', proc.pid, 'initial threads', threads)
+    return Worker(key, name, device, directory, proc, log)
+
+
+def collect(worker, ledger, identity, opts, note):
+    """Only records belonging to the current lease and worker may commit."""
+    for frame in sorted(ledger.leases.get(worker.key, ())):
+        record = read_json(worker.directory / ('record-%05d.json' % frame))
+        if record is None:
+            continue
+        try:
+            if (int(record['frame_id']) != frame or record.get('worker') != worker.name
+                    or not record.get('sha256')
+                    or Path(record['path']).resolve() != (worker.directory/('frame_%05d.png' % frame)).resolve()):
+                raise ValueError('record does not match worker/frame lease')
+            if (record.get('backend') != worker.device.backend.upper()
+                    or record.get('device') != worker.device.backend.lower()
+                    or record.get('bdf') != worker.device.bdf or record.get('token') != worker.lease_token
+                    or record.get('threads') != ledger.grants[worker.key]):
+                raise ValueError('record does not match assigned GPU/backend/token/thread grant')
+            record = validate_record(record, worker.directory, identity, opts.width, opts.height)
+            ledger.complete(worker.key, record)
+            worker.completed += 1
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError) as exc:
+            note('INVALID_FRAME', worker.key, frame, str(exc))
+            worker.request_stop('invalid frame')
+
+
+def weighted_observation(window, keys):
+    """Use only samples that cover the current membership, weighted by duration."""
+    usable = [x for x in window if set(keys) <= x['demand'].keys()]
+    if not usable:
+        return None
+    total = sum(x['seconds'] for x in usable)
+    demand = {k: sum(x['seconds']*x['demand'][k] for x in usable)/total for k in keys}
+    peaks = {k: max(x['demand'][k] for x in usable) for k in keys}
+    host = sum(x['seconds']*x['host_busy'] for x in usable)/total
+    return demand, host, peaks
+
+
+def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, detect,
+             probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
+             ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
+             admission=None):
+    """Injectable probes and workers for local lifecycle tests, no hardware required."""
+    sampler = sampler or CpuSampler()
+    safety = safety or SafetyWatch(note)
+    ppid_probe = ppid_probe or os.getppid
+    vram_probe = vram_probe or hip_free_bytes
+    admission = admission or configured_admission(opts, policy)
+    process_probe = process_probe or process_vram_snapshot
+    nv = admission.optional_devices
+    nv_executor = ThreadPoolExecutor(max_workers=1) if nv else None
+    nv_future, nv_data, nv_last, nv_sampled = None, None, -1e9, not nv
+    nv_uuids = {}
+    capacity = len(sampler.cpus)
+    logical_cpus = os.cpu_count() or capacity
+    note('CPU_CAPACITY', dict(allowed_cpus=capacity, logical_cpus=logical_cpus,
+                              restricted=capacity < logical_cpus))
+    cap = opts.threads_per_worker
+    window = deque(maxlen=12)
+    last_sample = 0.
+    workers = {}
+    restarts = Counter()
+    last_launch = {}
+    own_ppid = ppid_probe()
+    started = time.monotonic()
+    started_utc = datetime.now(timezone.utc).isoformat()
+    initial_done = len(ledger.done)
+    last_feedback = 0.
+    last_devices = 0.
+    allowed, gpu_busy = {}, {}
+    last_state = None
+    state_history = []
+    stop = None
+    probe_future = None
+    have_snapshot = False
+    snapshot_time = 0.
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-device-probe')
+    memory_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-memory-probe')
+    memory_future = None
+    memory_targets = {}
+    last_memory_probe = -1e9
+    memory_snapshot_ready = False
+    last_memory_sample = -1e9
+    measured_workers = set()
+    launch_headroom = {}
+    startup_delta = {}
+    process_peaks = {}
+    refused_pids = {}
+    capacity_refusals = 0
+    telemetry_path = session/'telemetry.jsonl'
+    cpu_integral = cpu_seconds = 0.
+    gpu_samples = {}
+    admission_events = []
+    min_free_bytes = {}
+    peak_workers = {}
+    full_layout_reached = False
+    exact_deadline = started + admission.progress_timeout
+    last_admission_sample = -1e9
+    admission_path = session/'admission-telemetry.jsonl'
+    cpu_gate = CpuAdmissionGate(capacity, opts.cpu_admission_threshold)
+    cpu_gate_episodes = cpu_gate_samples = 0
+    cpu_gate_blocked = False
+    last_cpu_gate_log = -1e9
+    metrics_path = session/'metrics.jsonl'
+    completions_path = session/'completions.jsonl'
+    metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
+    metrics_future = None
+    metrics_context = None
+    last_metrics = -1e9
+    cpu_raw = None
+
+    def write_metrics(future, context):
+        try:
+            data = future.result()
+            for row in data.values():
+                row['sample_started_seconds'] = row.pop('sample_started_monotonic') - started
+                row['sample_finished_seconds'] = row.pop('sample_finished_monotonic') - started
+            record = dict(context, devices=data, collected_seconds=time.monotonic()-started)
+        except Exception as exc:
+            record = dict(context, devices={}, collected_seconds=time.monotonic()-started,
+                          error=type(exc).__name__)
+        with metrics_path.open('a') as f:
+            f.write(json.dumps(record, sort_keys=True, allow_nan=False)+'\n')
+
+    def event(action, worker=None, **extra):
+        row = dict(seconds=time.monotonic()-started, action=action, **extra)
+        if worker is not None:
+            row.update(slot=worker.key, worker=worker.name, bdf=worker.device.bdf,
+                       pid=worker.process.pid, backend=worker.device.backend.upper())
+        admission_events.append(row)
+        note('WORKER_ADMISSION', row)
+
+    def nv_entry(bdf):
+        if nv_data is None or not 0 <= time.monotonic()-nv_data['started'] <= 5:
+            return None
+        entry = nv_data['inventory'].get(bdf)
+        return entry if entry and entry['uuid'] == nv_uuids.get(bdf) else None
+
+    def read_free(bdf):
+        if bdf in nv:
+            entry = nv_entry(bdf)
+            value = entry['free_bytes'] if entry else None
+        else:
+            value = vram_probe(bdf)
+        if type(value) is int and value >= 0:
+            min_free_bytes[bdf] = min(value, min_free_bytes.get(bdf, value))
+            for w in workers.values():
+                if w.device.bdf == bdf and not w.completed and w.name in launch_headroom:
+                    startup_delta[w.name] = max(startup_delta.get(w.name, 0),
+                                                launch_headroom[w.name] - value)
+        return value
+
+    def confirm_refused(snapshot, sample_started):
+        if not isinstance(snapshot, dict):
+            return
+        for (bdf, pid), (exited_at, restore) in list(refused_pids.items()):
+            bucket = snapshot.get(bdf)
+            if sample_started >= exited_at and isinstance(bucket, dict) and pid not in bucket:
+                free = read_free(bdf)
+                if type(free) is int and free >= max(admission.reserve, admission.floors[bdf], restore):
+                    del refused_pids[bdf, pid]
+                    if not any(b == bdf for b, _ in refused_pids):
+                        admission.confirm_release(bdf)
+                    event('capacity-release-confirmed', bdf=bdf, pid=pid, free_bytes=free)
+
+    def collect_owned(worker):
+        nonlocal exact_deadline
+        was_warmed = worker.completed > 0
+        before = set(ledger.done)
+        collect(worker, ledger, identity, opts, note)
+        with completions_path.open('a') as f:
+            for frame in sorted(set(ledger.done)-before):
+                row = ledger.done[frame]
+                f.write(json.dumps(dict(seconds=time.monotonic()-started, frame_id=frame,
+                    bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
+                    threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
+        if not was_warmed and worker.completed:
+            exact_deadline = time.monotonic() + admission.progress_timeout
+            event('warm', worker, completed=worker.completed)
+
+    def slot_states():
+        states = {}
+        for key, worker in workers.items():
+            status = worker.status
+            idle = (key not in ledger.leases and status.get('state') == 'idle'
+                    and status.get('token') == worker.token)
+            states[key] = SlotState(worker.completed > 0, idle, worker.stop_at is not None)
+        return states
+
+    def retire_worker(key, urgent=False):
+        worker = workers[key]
+        if worker.stop_at is None:
+            event('drain', worker, urgent=urgent)
+            reason = ('startup capacity withdrawal'
+                      if not urgent and not worker.completed else 'resource release')
+            worker.request_stop(reason)
+        if urgent and worker.stop_stage == 0:
+            # Skip the normal frame-boundary grace period only for critical
+            # memory pressure or unavailable telemetry. Still never SIGKILL.
+            event('interrupt', worker)
+            worker.stop_at = min(worker.stop_at, time.monotonic() - opts.stop_grace)
+            worker.advance_stop(opts.stop_grace)
+
+    scope = arp_layout_policy(policy, admission.layout)
+
+    def background_probe():
+        notices = []
+        devices, busy = probe(scope, rs.Detection(rs.UNKNOWN), opts.min_free, lambda *v: notices.append(v))
+        return devices, busy, notices, time.monotonic()
+
+    def stop_signal(sig, _):
+        nonlocal stop
+        stop = stop or 'signal %d' % sig
+
+    old_signals = {sig: signal.signal(sig, stop_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        while ledger.pending or ledger.leases:
+            now = time.monotonic()
+            # If the process that launched this supervisor disappeared, do not keep rendering as an orphan.
+            if ppid_probe() != own_ppid:
+                stop = 'supervisor parent exited (pid %d -> %d); releasing workers' % (own_ppid, ppid_probe())
+                note('STOP', stop)
+                break
+            if nv_executor:
+                if nv_future is not None and nv_future.done():
+                    try:
+                        nv_data = nv_future.result()
+                        for bdf, entry in nv_data['inventory'].items():
+                            if bdf in nv:
+                                nv_uuids.setdefault(bdf, entry['uuid'])
+                        confirm_refused({b: bucket for b, bucket in nv_data['compute_processes'].items()
+                                         if b in nv and nv_entry(b)}, nv_data['started'])
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                        note('VRAM_OPTIX_PROBE_FAILED', str(exc))
+                        nv_data = None
+                    nv_sampled = True
+                    nv_future = None
+                if nv_future is None and now-nv_last >= process_poll:
+                    nv_future = nv_executor.submit(nvidia_probe)
+                    nv_last = now
+            for key, worker in list(workers.items()):
+                collect_owned(worker)
+                rc = worker.process.poll()
+                if rc is not None:
+                    # A final record may have been atomically published just before exit.
+                    collect_owned(worker)
+                    refusal_record = None
+                    if worker.reason == 'startup capacity withdrawal' and rc == 0 and worker.stop_stage == 0:
+                        refusal_record = dict(kind='supervisor-pre-first-frame',
+                                              detail='fresh capacity check declined first frame')
+                    elif worker.stop_at is None:
+                        record = read_json(worker.directory/'capacity-refusal.json')
+                        if capacity_refusal(record, worker=worker.name, pid=worker.process.pid,
+                                            bdf=worker.device.bdf, identity=identity,
+                                            token=worker.token, returncode=rc,
+                                            backend=worker.device.backend.upper()):
+                            refusal_record = record
+                    refused = refusal_record is not None
+                    if refused:
+                        free = read_free(worker.device.bdf)
+                        # Do not reinterpret a critical pressure event or an
+                        # unavailable fresh reading as an ordinary refusal.
+                        if type(free) is not int or free < max(admission.reserve, admission.floors[worker.device.bdf]):
+                            refused = False
+                        else:
+                            capacity_refusals += 1
+                            worker.reason = 'capacity refusal'
+                            admission.refused(key, time.monotonic(),
+                                              max(free, launch_headroom.get(worker.name, free)))
+                            restore = launch_headroom.get(worker.name, free) if worker.device.bdf in nv else 0
+                            refused_pids[worker.device.bdf, worker.process.pid] = (time.monotonic(), restore)
+                            event('capacity-refusal', worker, detail=refusal_record,
+                                  free_after_exit_bytes=free)
+                    failed = worker.reason not in ('resource release', 'shutdown', 'capacity refusal')
+                    remaining = ledger.release(key, failed=failed)
+                    event('exit', worker, returncode=rc, reason=worker.reason,
+                          completed=worker.completed, requeued=remaining)
+                    admission.released(key, time.monotonic())
+                    ledger.rates.pop(key, None)
+                    expected_exit = rc == 0 or (
+                        worker.stop_stage > 0 and rc in (-signal.SIGINT, -signal.SIGTERM))
+                    if admission.required and (not full_layout_reached or ledger.pending):
+                        stop = stop or ('required worker lost: ' + key + ' (' + (worker.reason or str(rc)) + ')')
+                    if not refused and (failed or not expected_exit):
+                        restarts[key] += 1
+                        stop = stop or 'GPU worker exited before pool completion: ' + key
+                    note('EXIT', key, rc, worker.reason, 'requeued', remaining)
+                    worker.log.close()
+                    measured_workers.discard(worker.name)
+                    launch_headroom.pop(worker.name, None)
+                    startup_delta.pop(worker.name, None)
+                    process_peaks.pop(worker.name, None)
+                    del workers[key]
+                    continue
+                worker.advance_stop(opts.stop_grace)
+                status = worker.status
+                if status.get('max_threads') and cap > status['max_threads']:
+                    stop = stop or 'thread grant exceeds Blender limit on ' + key
+                if (key in ledger.leases and worker.stop_at is None and
+                        status.get('state') == 'idle' and status.get('token') == worker.token):
+                    # An idle acknowledgement means no more records will arrive.
+                    collect_owned(worker)
+                    if ledger.leases.get(key):
+                        worker.request_stop('invalid frame')
+                    else:
+                        ledger.release(key)
+                        restarts[key] = 0
+            if (not full_layout_reached
+                    and admission.full_layout_warmed(slot_states())):
+                full_layout_reached = True
+                event('full-layout-warmed')
+            # Detection is independent of batch completion, including busy NVIDIA workers.
+            detection = observe_strata(policy, detect)
+            if detection.state != last_state:
+                note('STRATA', detection.state, detection.evidence[:8])
+                last_state = detection.state
+                state_history.append(dict(seconds=now-started, state=detection.state))
+            # Vendor CLI probes are deliberately off the dispatch path; a slow
+            # inventory query must not stall workers' next frame assignment.
+            if probe_future is not None and probe_future.done():
+                try:
+                    allowed, gpu_busy, notices, snapshot_time = probe_future.result()
+                    for notice in notices:
+                        note(*notice)
+                    for key, value in gpu_busy.items():
+                        total, count = gpu_samples.get(key, (0., 0))
+                        gpu_samples[key] = (total+value, count+1)
+                except Exception as exc:
+                    allowed, gpu_busy = {}, {}
+                    snapshot_time = now
+                    note('PROBE_FAILED', str(exc))
+                have_snapshot = True
+                probe_future = None
+            if probe_future is None and now - last_devices >= opts.device_poll:
+                probe_future = executor.submit(background_probe)
+                last_devices = now
+            if have_snapshot and now - snapshot_time > max(12., opts.device_poll*3):
+                allowed, gpu_busy = {}, {}
+            allowed = {k: v for k, v in allowed.items() if k in admission.layout and arp_device(v[0])}
+            # Read-only vendor process telemetry is kept off the dispatch path.
+            if memory_future is not None and memory_future.done():
+                try:
+                    sample_started, snapshot = memory_future.result()
+                except Exception as exc:
+                    snapshot, sample_started = None, 0.
+                    note('VRAM_PROCESS_PROBE_FAILED', str(exc))
+                memory_future = None
+                memory_snapshot_ready = (isinstance(snapshot, dict)
+                    and time.monotonic()-sample_started <= 5 and all(
+                        b in snapshot and isinstance(snapshot[b], dict) for b in admission.layout.keys()-nv))
+                measured_workers.clear()
+                if memory_snapshot_ready:
+                    last_memory_sample = sample_started
+                    for key, (name, pid, bdf, warmed) in memory_targets.items():
+                        w = workers.get(key)
+                        if w is None or w.name != name or w.process.pid != pid:
+                            continue
+                        used = snapshot.get(bdf, {}).get(pid)
+                        if type(used) is int and used > 0:
+                            process_peaks[name] = max(used, process_peaks.get(name, 0))
+                            if warmed:
+                                old = admission.required_bytes(bdf)
+                                admission.observe_peak(bdf, max(process_peaks[name], startup_delta.get(name, 0)))
+                                measured_workers.add(name)
+                                if admission.required_bytes(bdf) != old:
+                                    event('memory-estimate', w, process_bytes=used,
+                                          process_peak_bytes=process_peaks[name],
+                                          startup_device_delta_bytes=startup_delta.get(name, 0),
+                                          required_bytes=admission.required_bytes(bdf))
+                    confirm_refused(snapshot, sample_started)
+                elif not workers:
+                    stop = stop or 'elastic VRAM calibration requires readable fresh per-process AMD telemetry'
+            if memory_future is None and now-last_memory_probe >= process_poll:
+                memory_targets = {k: (w.name, w.process.pid, w.device.bdf, bool(w.completed))
+                                  for k, w in workers.items()}
+                def sample_process_memory():
+                    sample_started = time.monotonic()
+                    return sample_started, (process_probe() if admission.layout.keys()-nv else {})
+                memory_future = memory_executor.submit(sample_process_memory)
+                last_memory_probe = now
+            for w in workers.values():
+                if w.device.bdf not in nv:
+                    continue
+                measured_workers.discard(w.name)
+                if not nv_entry(w.device.bdf) or nv_data['started'] < last_launch[w.key]:
+                    continue
+                used = nv_data['compute_processes'].get(w.device.bdf, {}).get(w.process.pid)
+                if type(used) is int and used > 0:
+                    process_peaks[w.name] = max(process_peaks.get(w.name, 0), used)
+                    if w.completed:
+                        old = admission.required_bytes(w.device.bdf)
+                        admission.observe_peak(w.device.bdf, max(process_peaks[w.name], startup_delta.get(w.name, 0)))
+                        measured_workers.add(w.name)
+                        if old != admission.required_bytes(w.device.bdf):
+                            event('memory-estimate', w, process_bytes=used, process_peak_bytes=process_peaks[w.name],
+                                  startup_device_delta_bytes=startup_delta.get(w.name, 0),
+                                  required_bytes=admission.required_bytes(w.device.bdf))
+            fault = safety.check([rs.Device.from_config(d) for d in scope['devices']])
+            if fault:
+                stop = 'Stopped (safety): ' + fault
+            if admission.required and not full_layout_reached and time.monotonic() >= exact_deadline:
+                stop = stop or 'timed out waiting for the next required worker to warm'
+            if stop:
+                note('STOP', stop)
+                break
+
+            if len(ledger.done) == len(ledger.frames):
+                break
+            free_host = memory()
+            if metrics_future is not None and metrics_future.done():
+                write_metrics(metrics_future, metrics_context)
+                metrics_future = None
+            if metrics_future is None and now-last_metrics >= 1.:
+                counts = {b: dict(live=0, warmed=0, stopping=0, completed=0) for b in admission.layout}
+                for w in workers.values():
+                    counts[w.device.bdf]['live'] += 1
+                    counts[w.device.bdf]['warmed'] += int(w.completed > 0)
+                    counts[w.device.bdf]['stopping'] += int(w.stop_at is not None)
+                for row in ledger.done.values():
+                    if row.get('bdf') in counts:
+                        counts[row['bdf']]['completed'] += 1
+                metrics_context = dict(seconds=now-started, start_utc=started_utc,
+                    host_cpu_raw_percent=cpu_raw, cpu_gate=cpu_gate.observation(now),
+                    host_available_mib=free_host, completed=len(ledger.done),
+                    pending=len(ledger.pending), devices_state=counts,
+                    required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
+                    strata=detection.state)
+                metrics_future = (metrics_executor.submit(sample_devices, tuple(admission.layout), nv) if nv
+                                  else metrics_executor.submit(sample_devices, tuple(admission.layout)))
+                last_metrics = now
+            if free_host < opts.min_host_free_mib:
+                stop = 'host RAM guard: %.0f MiB available; %.0f required' % (free_host, opts.min_host_free_mib)
+                note('STOP', stop)
+                break
+            desired = {}
+            if have_snapshot and nv_sampled:
+                free_bytes = {b: read_free(b) for b in admission.layout}
+                sample_now = time.monotonic()
+                live = slot_states()
+                scale_ready = (memory_snapshot_ready and sample_now-last_memory_sample <= 5
+                               and all(w.name in measured_workers for w in workers.values() if w.completed))
+                decision = admission.decide(sample_now, free_bytes, set(allowed), live,
+                                            len(ledger.pending), scale_ready=scale_ready)
+                if (sample_now - last_admission_sample >= 1 or decision.start or
+                        decision.retire or decision.interrupt or decision.stop):
+                    with admission_path.open('a') as telemetry:
+                        telemetry.write(json.dumps(dict(seconds=sample_now-started,
+                            free_vram_bytes=free_bytes, live={k: vars(v) for k, v in live.items()},
+                            eligible=sorted(set(allowed) & admission.layout.keys()),
+                            pending_frames=len(ledger.pending), decision=vars(decision),
+                            cpu_gate=dict(cpu_gate.observation(sample_now),
+                                          feasible_candidate=decision.start is not None),
+                            required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
+                            process_memory_ready=memory_snapshot_ready),
+                            sort_keys=True)+'\n')
+                    last_admission_sample = sample_now
+                for key in decision.interrupt:
+                    retire_worker(key, urgent=True)
+                for key in decision.retire:
+                    retire_worker(key)
+                if decision.stop:
+                    stop = decision.stop
+                elif admission.required and (not full_layout_reached or ledger.pending):
+                    if decision.retire or decision.interrupt:
+                        stop = 'required worker cannot safely stay resident'
+                    elif any(b not in allowed for b in admission.layout):
+                        stop = 'required device unavailable in live inventory'
+                if stop:
+                    note('STOP', stop)
+                    break
+                desired = {key: w.device for key, w in workers.items() if w.stop_at is None}
+                if decision.start is not None:
+                    desired[decision.start] = allowed[admission.slot_device(decision.start)][0]
+            # Sample host load and actual process CPU time, not configured thread counts.
+            if now - last_sample >= .5:
+                try:
+                    reading = sampler.sample({k: w.process.pid for k, w in workers.items()})
+                except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                    reading = None
+                    note('CPU_SAMPLE_UNAVAILABLE', str(exc))
+                cpu_gate.add(time.monotonic(), reading)
+                cpu_raw = 100. * reading['host_busy'] / capacity if cpu_gate.valid else None
+                if reading and cpu_gate.valid:
+                    if isinstance(reading.get('demand'), dict):
+                        window.append(reading)
+                    cpu_integral += reading['host_busy']/capacity * reading['seconds']
+                    cpu_seconds += reading['seconds']
+                if cpu_gate_blocked and not cpu_gate.observation(time.monotonic())['blocked']:
+                    note('CPU_ADMISSION_RESUMED', cpu_gate.observation(time.monotonic()))
+                    cpu_gate_blocked = False
+                last_sample = now
+            if now - last_feedback >= opts.feedback_seconds:
+                observation = weighted_observation(window, desired)
+                if observation:
+                    demand, host, peaks = observation
+                    # Host and per-worker CPU demand are diagnostic. Only the
+                    # total-host admission gate controls CPU-based launches.
+                    grants = dict.fromkeys(desired, cap)
+                    fps = (len(ledger.done)-initial_done)/max(.001, now-started)
+                    note('FEEDBACK', dict(cpu_percent=round(100*host/capacity, 1),
+                                          cpu_capacity=capacity, admission_threshold_percent=cpu_gate.threshold,
+                                          worker_busy_cores=demand,
+                                          whole_gpu_percent=gpu_busy, next_threads=grants,
+                                          completed=len(ledger.done), session_fps=round(fps, 3),
+                                          reason='stable ARP grants'))
+                    with telemetry_path.open('a') as telemetry:
+                        telemetry.write(json.dumps(dict(seconds=now-started,
+                            host_cpu_percent=100*host/capacity, cpu_capacity=capacity,
+                            worker_busy_cores=demand,
+                            peak_worker_busy_cores=peaks, whole_gpu_percent=gpu_busy,
+                            current_threads=ledger.grants, next_threads=grants,
+                            strata=detection.state, completed=len(ledger.done),
+                            session_fps=fps, free_host_mib=free_host,
+                            free_vram={k: dict(value=m['free_mib'], unit=m.get('unit'))
+                                       for k, (_, m) in allowed.items()}), sort_keys=True)+'\n')
+                    last_feedback = now
+
+            if ledger.pending and have_snapshot and free_host >= opts.min_host_free_mib:
+                for key, device in desired.items():
+                    if key in workers or now-last_launch.get(key, -1e9) < opts.restart_delay:
+                        continue
+                    # Fresh capacity check, independent of the cached inventory.
+                    free_before_launch = read_free(device.bdf)
+                    if not admission.can_start(device.bdf, free_before_launch):
+                        admission.good.clear()
+                        continue
+                    if memory() < opts.min_host_free_mib:
+                        stop = 'host RAM guard before GPU worker launch'
+                        break
+                    # Last check immediately before spawn; resource/safety decisions above
+                    # continue to take precedence and existing workers retain leases.
+                    check_time = time.monotonic()
+                    gate = cpu_gate.observation(check_time)
+                    if gate['blocked']:
+                        if not cpu_gate_blocked:
+                            cpu_gate_episodes += 1
+                            cpu_gate_blocked = True
+                            note('CPU_ADMISSION_BLOCKED', gate)
+                        if check_time-last_cpu_gate_log >= .5:
+                            cpu_gate_samples += 1
+                            with admission_path.open('a') as telemetry:
+                                telemetry.write(json.dumps(dict(seconds=check_time-started,
+                                    cpu_gate=gate, candidate=key, action='cpu-blocked'),
+                                    sort_keys=True)+'\n')
+                            last_cpu_gate_log = check_time
+                        continue
+                    if cpu_gate_blocked:
+                        note('CPU_ADMISSION_RESUMED', gate)
+                        cpu_gate_blocked = False
+                    last_launch[key] = now
+                    try:
+                        launch_opts = copy(opts)
+                        launch_opts.estimate_bytes = admission.required_bytes(device.bdf)
+                        if device.bdf in nv:
+                            launch_opts.gpu_uuid = nv_uuids[device.bdf]
+                        workers[key] = launch(launch_opts, scene, key, device, cap, identity, session, lock_fd, note)
+                        launch_headroom[workers[key].name] = free_before_launch
+                        event('spawn', workers[key], threads=cap,
+                              estimated_worker_bytes=launch_opts.estimate_bytes,
+                              free_before_launch_bytes=free_before_launch,
+                              cpu_gate=gate, cpu_gate_seconds=check_time-started,
+                              eligible_since_seconds=(decision.eligible_since-started
+                                  if decision.eligible_since is not None else None),
+                              decision_seconds=decision.decision_time-started)
+                        count = sum(w.device.bdf == device.bdf for w in workers.values())
+                        peak_workers[device.bdf] = max(count, peak_workers.get(device.bdf, 0))
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                        restarts[key] += 1
+                        note('LAUNCH_FAILED', key, str(exc))
+                        stop = 'GPU worker launch failed: ' + key
+                        break
+                    # Refresh host RAM between launches; do not assume scene copies fit.
+                    if memory() < opts.min_host_free_mib:
+                        break
+
+            if stop:
+                note('STOP', stop)
+                break
+            for key, worker in workers.items():
+                # Never hand a lease to a process that has already exited: an
+                # unacknowledged batch would also advance the token used to
+                # authenticate that worker's capacity-refusal record.
+                if (worker.stop_at is not None or key in ledger.leases or key not in desired
+                        or worker.process.poll() is not None):
+                    continue
+                status = worker.status
+                if status.get('state') != 'idle' or status.get('token') != worker.token:
+                    continue
+                batch_cap = opts.batch_frames
+                if not admission.dispatch_allowed(key, slot_states()):
+                    continue
+                free = read_free(worker.device.bdf)
+                if type(free) is not int or free < max(admission.reserve, admission.floors[worker.device.bdf]):
+                    # Reconsider the pressure decision on the next loop;
+                    # do not dispatch against this fresh failed reading.
+                    continue
+                if not worker.completed:
+                    # Initial residency is not yet demonstrated; budget the
+                    # full estimated first-render allocation again.
+                    if not admission.can_warm(worker.device.bdf, free):
+                        continue
+                    batch_cap = 1
+                batch, threads = ledger.claim(key, cap, len(workers), batch_cap, opts.target_batch_seconds)
+                if not batch:
+                    continue
+                worker.token += 1
+                worker.lease_token = worker.token
+                atomic_json(worker.assignment, dict(action='batch', token=worker.token, frames=batch, threads=threads))
+                note('ASSIGN', key, 'frames', batch, 'threads', threads)
+
+            if stop:
+                note('STOP', stop)
+                break
+            time.sleep(opts.poll)
+    finally:
+        try:
+            cleanup_errors = []
+            for worker in workers.values():
+                try:
+                    worker.request_stop('shutdown')
+                    if stop and stop.startswith('Stopped (safety)'):
+                        retire_worker(worker.key, urgent=True)
+                except Exception as exc:
+                    cleanup_errors.append(str(exc))
+                    # Parent-exit detection remains a fallback; still attempt cooperative signals.
+                    worker.stop_at = time.monotonic() - opts.stop_grace
+            while workers:
+                fault = safety.check([w.device for w in workers.values()])
+                if fault:
+                    stop = 'Stopped (safety): ' + fault
+                for key, worker in list(workers.items()):
+                    try:
+                        collect_owned(worker)
+                        rc = worker.process.poll()
+                        if rc is None:
+                            bdf = worker.device.bdf
+                            free = read_free(bdf)
+                            if ((stop and stop.startswith('Stopped (safety)')) or type(free) is not int
+                                    or free < max(admission.floors[bdf], admission.reserve // 2)):
+                                retire_worker(key, urgent=True)
+                                if type(free) is not int:
+                                    stop = stop or 'GPU memory telemetry lost during cleanup'
+                            worker.advance_stop(opts.stop_grace)
+                            continue
+                        collect_owned(worker)
+                        ledger.release(key)
+                        event('exit', worker, returncode=rc,
+                              reason=worker.reason, completed=worker.completed)
+                        if rc != 0 and (worker.stop_stage == 0 or rc not in (-signal.SIGINT, -signal.SIGTERM)):
+                            stop = stop or 'GPU worker exited abnormally during cleanup: ' + key
+                    except Exception as exc:
+                        cleanup_errors.append('%s pid %d: %s' % (key, worker.process.pid, exc))
+                    worker.log.close()
+                    del workers[key]
+                if workers:
+                    time.sleep(min(opts.poll, .5))
+            if cleanup_errors:
+                note('CLEANUP_BLOCKER', cleanup_errors)
+                raise RuntimeError('cooperative cleanup incomplete: ' + '; '.join(cleanup_errors))
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+            if nv_executor:
+                nv_executor.shutdown(wait=True, cancel_futures=True)
+            if memory_executor is not None:
+                memory_executor.shutdown(wait=True, cancel_futures=True)
+            if metrics_executor is not None:
+                metrics_executor.shutdown(wait=True, cancel_futures=False)
+                if metrics_future is not None:
+                    write_metrics(metrics_future, metrics_context)
+            for sig, old in old_signals.items():
+                signal.signal(sig, old)
+    if refused_pids:
+        # Final read-only release check even if the last healthy worker
+        # completed before the periodic sample could confirm disappearance.
+        sample_started = time.monotonic()
+        try:
+            if any(b not in nv for b, _ in refused_pids):
+                confirm_refused(process_probe(), sample_started)
+            if any(b in nv for b, _ in refused_pids):
+                nv_data = nvidia_probe()
+                confirm_refused({b: bucket for b, bucket in nv_data['compute_processes'].items()
+                                 if b in nv and nv_entry(b)}, nv_data['started'])
+        except Exception as exc:
+            note('VRAM_FINAL_RELEASE_PROBE_FAILED', str(exc))
+        if refused_pids:
+            stop = stop or 'capacity-refusal resource release not confirmed'
+    # Final inference observation is optional benchmark metadata, not a stop condition.
+    final_detection = observe_strata(policy, detect)
+    if final_detection.state != last_state:
+        state_history.append(dict(seconds=time.monotonic()-started, state=final_detection.state))
+    exact_satisfied = None
+    if admission.required:
+        exact_satisfied = full_layout_reached and not stop and len(ledger.done) == len(ledger.frames)
+        if not exact_satisfied:
+            if not (stop and stop.startswith('Stopped (safety)')):
+                stop = 'required layout unsatisfied: ' + (stop or 'incomplete frames')
+            event('exact-layout-unsatisfied', reason=stop)
+    return dict(stop=stop, elapsed_seconds=time.monotonic()-started,
+                completed=len(ledger.done), exhausted=sorted(ledger.exhausted),
+                failures=dict(ledger.failures), worker_restarts=dict(restarts),
+                cpu_capacity=capacity, logical_cpus=logical_cpus,
+                cpu_affinity=sorted(sampler.cpus), thread_mode='fixed',
+                strata_history=state_history,
+                mean_host_cpu_percent=(100*cpu_integral/cpu_seconds if cpu_seconds else None),
+                mean_whole_gpu_percent={k: v[0]/v[1] for k, v in gpu_samples.items()},
+                telemetry=str(telemetry_path) if telemetry_path.exists() else None,
+                worker_admission=dict(**admission_record(opts, admission),
+                    full_layout_warmed=full_layout_reached, exact_layout_satisfied=exact_satisfied,
+                    peak_workers=peak_workers,
+                    min_free_vram_bytes=min_free_bytes, events=admission_events,
+                    cpu_admission=dict(window_seconds=cpu_gate.window,
+                           max_age_seconds=cpu_gate.max_age, sample_interval_seconds=.5,
+                           threshold_percent=cpu_gate.threshold, blocked_episodes=cpu_gate_episodes,
+                           sampled_blocked_decisions=cpu_gate_samples),
+                    telemetry=str(admission_path) if admission_path.exists() else None,
+                    metrics=str(metrics_path) if metrics_path.exists() else None,
+                    completions=str(completions_path) if completions_path.exists() else None,
+                    start_utc=started_utc, observed_worker_peak_bytes=admission.observed_peaks,
+                    final_required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
+                    capacity_refusals=capacity_refusals, retry_after_free_bytes=admission.retry_after,
+                    unconfirmed_releases=sorted(admission.await_release)))
+
+
+LOCK_PATH = Path.home()/'.cache/visual-odometry-showcase/render-pool.lock'
+SOURCE_FILES = (
+    'scripts/adaptive-rendering-pool.py', 'showcase/arp_cli.py',
+    'scripts/scan_arp_dependencies.py', 'showcase/arp_inputs.py',
+    'showcase/render_observation.py', 'scripts/render_worker.py', 'scripts/gpu_preflight.py',
+    'showcase/render_devices.py', 'showcase/render_scheduler.py', 'showcase/render_pool.py',
+    'showcase/render_pool_host.py', 'showcase/render_elastic.py', 'showcase/render_capacity.py',
+    'showcase/render_nvidia_telemetry.py', 'showcase/render_cpu_gate.py', 'showcase/render_gpu_metrics.py',
+)
+
+
+def dry_run(opts, policy, effective, detect, asset_seconds):
+    admission = opts.admission
+    detection = observe_strata(policy, detect)
+    scope = arp_layout_policy(policy, admission.layout)
+    allowed, _ = probe_devices(scope, rs.Detection(rs.UNKNOWN), opts.min_free,
+                               lambda *v: print(*v, file=sys.stderr))
+    inventory = {}
+    if admission.optional_devices:
+        try:
+            inventory = query_inventory()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print('OPTIX_INVENTORY_UNAVAILABLE', exc, file=sys.stderr)
+    candidates = []
+    for b in sorted(allowed.keys() & admission.layout.keys()):
+        free = inventory.get(b, {}).get('free_bytes') if b in admission.optional_devices else hip_free_bytes(b)
+        if admission.can_start(b, free):
+            candidates.append(b)
+    unavailable = sorted(admission.layout.keys() - set(candidates))
+    print(json.dumps(dict(**effective, asset_inspection_seconds=asset_seconds,
+                         strata=detection.state, gpu_candidates=candidates,
+                         unavailable_gpus=unavailable, gpu_available=bool(candidates),
+                         cpu_capacity=len(os.sched_getaffinity(0)), logical_cpus=os.cpu_count()), indent=2))
+    return int(not candidates or (admission.required and bool(unavailable)))
+
+
+def main(argv=None, detect=None):
+    from showcase.arp_cli import arguments
+    if detect is None:
+        from showcase.render_observation import detect
+    opts, policy = arguments(argv)
+    scene, out = Path(opts.scene).resolve(), Path(opts.out).resolve()
+    if not scene.is_file():
+        raise SystemExit('scene file missing: ' + str(scene))
+    if not opts.dry_run and (os.environ.get('OMP_PROC_BIND') != 'false' or any(
+            key in os.environ for key in ('OMP_PLACES', 'GOMP_CPU_AFFINITY', 'KMP_AFFINITY', 'KMP_HW_SUBSET'))):
+        raise SystemExit('use the ARP entry point with its launch-local OpenMP bootstrap')
+    initial_cpus = os.sched_getaffinity(0)
+    blender = shutil.which(opts.blender)
+    if not blender:
+        raise SystemExit('Blender executable not found')
+    opts.blender = str(Path(blender).resolve(strict=True))
+    job_config = Path(opts.job_config) if getattr(opts, 'job_config', None) is not None else None
+    fixed = (Path(opts.policy).absolute(), Path(opts.blender), *(ROOT/p for p in SOURCE_FILES),
+             *((job_config,) if job_config is not None else ()))
+    def require_fresh_output():
+        if out.resolve() != out or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+            raise ValueError('use a new empty output directory (ARP does not resume)')
+    try:
+        expected_job = ((job_config, opts.job_config_resolved, opts.job_config_digest)
+                        if job_config is not None else None)
+        inputs, checked, asset_seconds = prepare_inputs(opts.blender, scene, out, fixed, opts.asset,
+                                                        opts.config_digest, expected_job)
+        require_fresh_output()
+        discovery = inputs.discovery()
+        timeline = json.loads(inputs.timeline.read_text()) if opts.fps is None and inputs.timeline.is_file() else {}
+        if not isinstance(timeline, dict):
+            raise ValueError('invalid timeline settings')
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from exc
+    frames, admission = opts.frame_ids, opts.admission
+    fps = opts.fps if opts.fps is not None else timeline.get('fps', 30)
+    if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
+        raise SystemExit('invalid timeline fps')
+    effective = dict(render_pool='arp', cpu=False,
+                     frames=frames, scene=str(scene), output_dir=str(out),
+                     policy_path=str(Path(opts.policy).resolve()), policy_sha256=opts.config_digest,
+                     job_config=(dict(path=opts.job_config_resolved, sha256=opts.job_config_digest)
+                                 if job_config is not None else None),
+                     blender_path=opts.blender, thread_mode='fixed', threads_per_worker=opts.threads_per_worker,
+                     workers=admission.total_limit, worker_admission=admission_record(opts, admission),
+                     min_host_free_mib=opts.min_host_free_mib, min_free=opts.min_free,
+                     batch_frames=opts.batch_frames, target_batch_seconds=opts.target_batch_seconds,
+                     feedback_seconds=opts.feedback_seconds, restart_delay=opts.restart_delay,
+                     asset_discovery=dict(mode=discovery['mode'], blender=discovery['blender'],
+                         build_hash=discovery['build_hash'], discovered_files=len(discovery['discovered']),
+                         supplemental_files=len(discovery['supplemental']), linked_libraries=len(discovery['libraries'])),
+                     width=opts.width, height=opts.height,
+                     samples=opts.samples, denoise=opts.denoise, persistent_data=opts.persistent_data, fps=fps)
+    if opts.dry_run:
+        return dry_run(opts, policy, effective, detect, asset_seconds)
+    # Fail before launching any render workers if PNG decoding support is absent.
+    from PIL import Image  # noqa: F401
+    if os.sched_getaffinity(0) != initial_cpus:
+        raise SystemExit('unexpected CPU affinity change during Pillow initialization; inspect launch environment')
+    settings = dict(effective, frames=frames, blender=discovery['blender'], blender_path=opts.blender,
+                    asset_discovery=discovery,
+                    thread_policy=dict(mode='fixed', cpu=False, workers=admission.total_limit,
+                                       gpu_threads=opts.threads_per_worker))
+    with pool_lock(LOCK_PATH) as lock_fd:
+        try:
+            require_fresh_output()
+            identity = inputs.snapshot(settings)
+            if identity['files'] != checked['files'] or inputs.discovery() != discovery:
+                raise ValueError('render inputs changed before dispatch')
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        out.mkdir(parents=True, exist_ok=True)
+        if any(out.iterdir()):
+            raise SystemExit('use a new empty output directory (ARP does not resume)')
+        atomic_json(out/'render-identity.json', identity)
+        session = out/('session-' + uuid.uuid4().hex)
+        session.mkdir()
+        with (session/'supervisor.log').open('a') as log:
+            def note(*values):
+                line = ' '.join(map(str, values))
+                print(line, flush=True)
+                log.write(line+'\n')
+                log.flush()
+            note('EFFECTIVE_ARP', json.dumps(effective, sort_keys=True))
+            note('ASSET_INSPECTION_SECONDS', round(asset_seconds, 6))
+            ledger = Ledger(frames, retries=0)  # Unknown worker failures stop; capacity refusals requeue separately.
+            if os.sched_getaffinity(0) != initial_cpus:
+                raise SystemExit('unexpected CPU affinity change before worker launch; inspect launch environment')
+            summary = run_pool(opts, policy, scene, identity['id'], ledger, session, lock_fd, note, detect,
+                               admission=admission)
+            try:
+                # For links, also re-resolve Blender's indirect library paths;
+                # those may be rebased relative to the main blend at load time.
+                same_links = (not discovery['libraries'] or
+                              (summary.get('stop') or '').startswith('Stopped (safety)') or
+                              inspect_scene(opts.blender, scene) == inputs.inventory)
+                unchanged = same_links and inputs.snapshot(settings) == identity and inputs.discovery() == discovery
+            except (OSError, ValueError, RuntimeError):
+                unchanged = False
+            if not unchanged:
+                atomic_json(out/'INVALIDATED.json', dict(reason='input changed during rendering'))
+                if not (summary['stop'] or '').startswith('Stopped (safety)'):
+                    summary['stop'] = 'render input changed'
+            complete = set(ledger.done) == set(frames) and not summary['stop']
+            manifest = dict(schema='arp-2', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
+                            frames_expected=len(frames), complete=complete, asset_inspection_seconds=asset_seconds,
+                            **summary)
+            atomic_json(session/'manifest.json', manifest)
+            atomic_json(out/'manifest.json', manifest)
+            note('COMPLETE' if complete else 'INCOMPLETE', summary)
+            return 0 if complete else 1
