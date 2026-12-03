@@ -13,6 +13,7 @@ def run(args):
 
 
 def check(backend,bdf,minimum_mb):
+    """Free memory in binary MiB for both vendors; minimum_mb is MiB despite its historical name."""
     if backend not in ('nvidia','amd'): raise ValueError('unknown GPU backend')
     if not re.fullmatch(r'[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.0',bdf or ''): raise ValueError('invalid or unprovable PCI BDF')
     if minimum_mb <= 0: raise ValueError('minimum free memory must be positive')
@@ -31,6 +32,7 @@ def check(backend,bdf,minimum_mb):
         if len(matches)!=1: raise RuntimeError('GPU memory not found uniquely')
         m=matches[0]['mem_usage']; free=m['free_vram']['value']; total=m['total_vram']['value']; unit=m['free_vram']['unit']
         if unit != 'MB' or m['total_vram'].get('unit') != 'MB': raise RuntimeError('unrecognized memory data')
+        unit = 'MiB'  # amd-smi's 'MB' is bytes // 2**20
     if not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) for v in (free,total)) or not 0 <= free <= total or total <= 0:
         raise RuntimeError('invalid GPU memory data')
     return {'backend':backend,'bdf':bdf,'free':free,'total':total,'unit':unit,'minimum_requested':minimum_mb,'passes':free>=minimum_mb,'warning':'snapshot only; no reservation, workload safety, or approval'}

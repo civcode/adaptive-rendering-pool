@@ -32,7 +32,8 @@ def memory_bytes(raw):
         return raw
     if isinstance(raw, dict):
         unit = raw.get('unit')
-        scale = {'B': 1, 'bytes': 1, 'KB': 1000, 'MB': 10**6, 'GB': 10**9,
+        # amd-smi formats bytes with binary steps under KB/MB/GB labels.
+        scale = {'B': 1, 'bytes': 1, 'KB': 2**10, 'MB': 2**20, 'GB': 2**30,
                  'KiB': 1024, 'MiB': 2**20, 'GiB': 2**30}.get(unit)
         value = raw.get('value')
         if scale is not None and type(value) is int and value >= 0:
@@ -83,7 +84,7 @@ def process_vram_snapshot(run=subprocess.run):
 
 
 def is_capacity_reading(reading, bdf, backend='HIP'):
-    unit = {'HIP': 'MB', 'OPTIX': 'MiB'}.get(backend)
+    unit = {'HIP': 'MiB', 'OPTIX': 'MiB'}.get(backend)
     if (not unit or not isinstance(reading, dict) or reading.get('bdf') != bdf
             or reading.get('unit') != unit or reading.get('passes') is not False
             or (backend == 'OPTIX' and reading.get('backend') != 'nvidia')):

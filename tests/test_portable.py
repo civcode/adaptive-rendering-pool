@@ -89,8 +89,8 @@ class DiscoveryTests(unittest.TestCase):
     def test_live_probe_rejects_duplicate_and_wrong_units(self):
         policy, _ = discover_policy(self.runner())
         policy['devices'][0]['enabled'] = True
-        row = dict(bdf='0001:65:00.0', free_mib=16000, unit='MB')
-        for rows in ([row, row], [dict(row, unit='MiB')]):
+        row = dict(bdf='0001:65:00.0', free_mib=16000, unit='MiB')  # amd-smi 'MB' is parsed as MiB
+        for rows in ([row, row], [dict(row, unit='MB')]):
             with self.subTest(rows=rows):
                 allowed, rejected = eligibility(policy, {'amd': rows})
                 self.assertFalse(allowed)

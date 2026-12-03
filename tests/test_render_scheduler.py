@@ -43,7 +43,7 @@ class EligibilityTests(unittest.TestCase):
                              dict(index=1, bdf='0000:07:00.0', name='R9700 1', free_mib=7687)], nvidia=[])
         allowed, rejected = self.decide(measured)
         self.assertEqual([d.bdf for d, _, _ in allowed], ['0000:07:00.0'])
-        self.assertIn('below the 4096 MB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
+        self.assertIn('below the 4096 MiB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
 
     def test_repository_policy_uses_512_threshold_for_enabled_devices(self):
         config = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'render_policy.json').read_text())
@@ -58,7 +58,7 @@ class EligibilityTests(unittest.TestCase):
                         nvidia=[dict(bdf='0000:04:00.0', free_mib=512)])
         allowed, rejected = rs.eligibility(config, measured)
         self.assertEqual({d.bdf for d, _, _ in allowed}, {'0000:07:00.0', '0000:04:00.0'})
-        self.assertIn('below the 512 MB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
+        self.assertIn('below the 512 MiB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
 
     def test_vendor_enumeration_and_policy_disable_are_explicit(self):
         measured = dict(amd=[d for d in MEASURED['amd'] if d['bdf'] != '0000:03:00.0'], nvidia=MEASURED['nvidia'])
@@ -76,6 +76,14 @@ class EligibilityTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
+    def test_amd_smi_mb_label_is_parsed_as_mib(self):
+        listing = '[{"gpu": 0, "bdf": "0000:03:00.0", "market_name": "R9700"}]'
+        metric = '{"gpu_data": [{"gpu": 0, "mem_usage": {"free_vram": {"value": 30000, "unit": "MB"}}}]}'
+        outputs = iter((listing, metric))
+        run = lambda *a, **k: type('R', (), {'stdout': next(outputs)})()
+        row, = rs.amd_measurements(run)
+        self.assertEqual((row['free_mib'], row['unit']), (30000, 'MiB'))
+
     def test_frame_range_parsing(self):
         self.assertEqual(rs.parse_frames('1-3,7,5-6'), [1, 2, 3, 5, 6, 7])
         with self.assertRaises(ValueError):

@@ -10,7 +10,10 @@ class PreflightTests(unittest.TestCase):
     @patch('arp.gpu_preflight.run')
     def test_amd_bdf_and_unit(self,run):
         run.side_effect=['[{"gpu": 1, "bdf": "0000:07:00.0"}]','{"gpu_data":[{"gpu":1,"mem_usage":{"free_vram":{"value":2000,"unit":"MB"},"total_vram":{"value":32000,"unit":"MB"}}}]}']
-        self.assertTrue(check('amd','0000:07:00.0',1024)['passes'])
+        result = check('amd','0000:07:00.0',1024)
+        self.assertTrue(result['passes'])
+        # amd-smi's 'MB' is bytes // 2**20, so ARP reports and compares MiB.
+        self.assertEqual((result['free'], result['unit']), (2000, 'MiB'))
     def test_invalid_threshold(self):
         with self.assertRaises(ValueError): check('nvidia','0000:04:00.0',0)
         with self.assertRaises(ValueError): check('bogus','0000:04:00.0',1)

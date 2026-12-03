@@ -21,7 +21,7 @@ class Device:
     bdf: str
     backend: str
     vendor: str
-    min_free_mib: int  # historical name: decimal MB for AMD (amd-smi), binary MiB for NVIDIA
+    min_free_mib: int  # binary MiB for every vendor
     enabled: bool = True
     note: str = ''
 
@@ -40,12 +40,13 @@ def amd_measurements(run=subprocess.run):
     for gpu in metric.get('gpu_data', []):
         usage = gpu.get('mem_usage', {})
         entry = usage.get('free_vram', {})
+        # amd-smi labels memory 'MB' but computes bytes // 2**20 (binary MiB); see docs/gpu_rendering.md.
         free[gpu['gpu']] = entry.get('value') if entry.get('unit') == 'MB' else None
     out = []
     for device in listing:
         out.append(dict(index=device['gpu'], bdf=normalize_bdf(device['bdf']),
                         name=device.get('market_name') or device.get('name') or 'AMD GPU',
-                        free_mib=free.get(device['gpu']), unit='MB', used_mib=None, total_mib=None))
+                        free_mib=free.get(device['gpu']), unit='MiB', used_mib=None, total_mib=None))
     return out
 
 
@@ -75,7 +76,7 @@ def eligibility(policy, measurements):
         if found.get('free_mib') is None:
             rejected.append((device, 'vendor tool did not report free memory')); continue
         value = found['free_mib']
-        expected_unit = 'MB' if device.vendor == 'amd' else 'MiB'
+        expected_unit = 'MiB'
         unit = found.get('unit', expected_unit)
         if unit != expected_unit:
             rejected.append((device, 'invalid vendor memory unit')); continue

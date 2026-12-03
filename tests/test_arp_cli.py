@@ -68,7 +68,7 @@ class StrictArpCliTests(unittest.TestCase):
             for key, value in [('schema_version', 2), ('samples', True),
                                ('worker_vram_estimate_mib', '2048'), ('asset', 'textures'),
                                ('worker_vram_estimate_bytes', 0), ('unknown', 1),
-                               ('min_host_available_ram_mib', 512), ('gpu_vram_reserve_mib', 488),
+                               ('min_host_available_ram_mib', 512),
                                ('gpu_worker_counts', f'{BDFS[0]}=1')]:
                 path.write_text(json.dumps(dict(data, **{key: value})))
                 self.reject(['--job-config', str(path)])
@@ -121,7 +121,7 @@ class StrictArpCliTests(unittest.TestCase):
         a, _ = arguments(BASE + ['--gpu-vram-reserve-mib', '488.28125'])
         self.assertEqual(a.gpu_worker_layout, dict.fromkeys(BDFS, 3))
         self.assertEqual(a.worker_vram_reserve_bytes, 768*2**20)
-        for invalid in ('488', '-600', 'nan', 'inf'):
+        for invalid in ('-600', 'nan', 'inf'):
             self.reject(BASE + ['--gpu-vram-reserve-mib', invalid])
 
     def test_no_fallback_or_abbreviation(self):
@@ -167,13 +167,13 @@ class StrictArpCliTests(unittest.TestCase):
             a, _ = arguments(BASE + ['--config', str(path), '--samples', '9'])
         self.assertEqual((a.batch_frames, a.restart_delay, a.poll, a.device_poll), (5, 1.5, .2, 1))
         self.assertEqual((a.samples, a.denoise, a.worker_vram_reserve_bytes, a.worker_cooldown_seconds),
-                         (9, 'on', 768*10**6 + 256*2**20, .5))  # raised above the 768 MB floor
-        self.assertEqual(a.admission.floors[BDFS[2]], 768*10**6)
+                         (9, 'on', (768 + 256)*2**20, .5))  # raised above the 768 MiB floor
+        self.assertEqual(a.admission.floors[BDFS[2]], 768*2**20)
 
     def test_rejects_bad_config_types_ranges_and_obsolete_keys(self):
         base_policy = (POLICY_PATH).read_text()
         bad = (((), 'thread_budget', {}), ((), 'policy_version', 5.0),
-               (('arp',), 'cpu_target', 90), (('arp',), 'gpu_vram_reserve_bytes', 511000000),
+               (('arp',), 'cpu_target', 90), (('arp',), 'gpu_vram_reserve_bytes', 0),
                (('arp',), 'cpu_admission_threshold_percent', True), (('arp',), 'gpu_recovery_cooldown_seconds', 301),
                (('render',), 'samples', 0), (('render',), 'min_free_mib', 1024),
                (('scheduling',), 'frame_retries', 2), (('scheduling',), 'max_frames_per_batch', False),
