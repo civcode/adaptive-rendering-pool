@@ -1,0 +1,956 @@
+{
+  "budget_seconds": 1583,
+  "elapsed_seconds": 901.0720062279979,
+  "original_budget_seconds": 1800,
+  "prior_attempt": {
+    "assignment_histogram": {
+      "1": 41
+    },
+    "assignments": 41,
+    "engine_elapsed_seconds": 119.8226,
+    "frames_completed": 41,
+    "order": 1,
+    "peak_workers": {
+      "0000:03:00.0": 1
+    },
+    "reason": "cooperative stop after unexpected single-CPU affinity during inherited OpenMP binding",
+    "valid": false,
+    "variant": "A",
+    "worker_exit_code": 0,
+    "workload": "W1"
+  },
+  "records": [
+    {
+      "assigned_frames": 240,
+      "assignments": {
+        "count": 41,
+        "histogram": {
+          "1": 15,
+          "10": 1,
+          "11": 2,
+          "13": 1,
+          "14": 1,
+          "16": 7,
+          "2": 4,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "9": 1
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 10,
+          "10": 1,
+          "11": 2,
+          "13": 1,
+          "14": 1,
+          "16": 7,
+          "2": 4,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "9": 1
+        },
+        "max": 16,
+        "mean": 5.853658536585366,
+        "median": 3,
+        "per_100": 17.083333333333332
+      },
+      "budget_remaining_before": 1579.957813461002,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 1,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 5.064173594139166,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 114,
+        "0000:04:00.0/OPTIX": 79,
+        "0000:07:00.0/HIP": 47
+      },
+      "frames": 240,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 4.565217391304348,
+        "0000:04:00.0": 2.652173913043478,
+        "0000:07:00.0": 3.5217391304347827
+      },
+      "mean_host_cpu_percent": 45.96737188134076,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 30944563200,
+        "0000:04:00.0": 13421772800,
+        "0000:07:00.0": 32546426880
+      },
+      "order": 2,
+      "owned_processes": 5,
+      "pair": 1,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 1602015232,
+        "0000:04:00.0": 1639972864,
+        "0000:07:00.0": 1602007040
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 0.9117119130023639,
+      "wall_seconds": 47.39174033800009,
+      "workload": "W1"
+    },
+    {
+      "assigned_frames": 240,
+      "assignments": {
+        "count": 41,
+        "histogram": {
+          "1": 14,
+          "10": 1,
+          "11": 2,
+          "13": 2,
+          "16": 7,
+          "2": 5,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "9": 1
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 9,
+          "10": 1,
+          "11": 2,
+          "13": 2,
+          "16": 7,
+          "2": 5,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "9": 1
+        },
+        "max": 16,
+        "mean": 5.853658536585366,
+        "median": 3,
+        "per_100": 17.083333333333332
+      },
+      "budget_remaining_before": 1530.4224346150004,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 1,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 5.046164457603529,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 113,
+        "0000:04:00.0/OPTIX": 80,
+        "0000:07:00.0/HIP": 47
+      },
+      "frames": 240,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 6.043478260869565,
+        "0000:04:00.0": 0.9130434782608695,
+        "0000:07:00.0": 4.869565217391305
+      },
+      "mean_host_cpu_percent": 46.93761133666585,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 30944608256,
+        "0000:04:00.0": 13421772800,
+        "0000:07:00.0": 32546476032
+      },
+      "order": 3,
+      "owned_processes": 5,
+      "pair": 2,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 1601998848,
+        "0000:04:00.0": 1639972864,
+        "0000:07:00.0": 1601986560
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 0.9135141269980522,
+      "wall_seconds": 47.56087559500156,
+      "workload": "W1"
+    },
+    {
+      "assigned_frames": 240,
+      "assignments": {
+        "count": 83,
+        "histogram": {
+          "1": 15,
+          "2": 9,
+          "3": 29,
+          "4": 30
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 10,
+          "2": 9,
+          "3": 29,
+          "4": 30
+        },
+        "max": 4,
+        "mean": 2.891566265060241,
+        "median": 3,
+        "per_100": 34.583333333333336
+      },
+      "budget_remaining_before": 1480.7316359620017,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 1,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 4.993804846757329,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 112,
+        "0000:04:00.0/OPTIX": 80,
+        "0000:07:00.0/HIP": 48
+      },
+      "frames": 240,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 6.3478260869565215,
+        "0000:04:00.0": 1.7391304347826086,
+        "0000:07:00.0": 5.478260869565218
+      },
+      "mean_host_cpu_percent": 45.125253055204425,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 30944583680,
+        "0000:04:00.0": 13421772800,
+        "0000:07:00.0": 32546439168
+      },
+      "order": 4,
+      "owned_processes": 5,
+      "pair": 2,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 1602007040,
+        "0000:04:00.0": 1639972864,
+        "0000:07:00.0": 1601998848
+      },
+      "valid": true,
+      "variant": "A",
+      "verification_seconds": 0.8641235280010733,
+      "wall_seconds": 48.0595472519999,
+      "workload": "W1"
+    },
+    {
+      "assigned_frames": 240,
+      "assignments": {
+        "count": 82,
+        "histogram": {
+          "1": 15,
+          "2": 7,
+          "3": 29,
+          "4": 31
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 10,
+          "2": 7,
+          "3": 29,
+          "4": 31
+        },
+        "max": 4,
+        "mean": 2.926829268292683,
+        "median": 3.0,
+        "per_100": 34.166666666666664
+      },
+      "budget_remaining_before": 1430.5713173160002,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 1,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 5.010494516255296,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 112,
+        "0000:04:00.0/OPTIX": 80,
+        "0000:07:00.0/HIP": 48
+      },
+      "frames": 240,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 4.260869565217392,
+        "0000:04:00.0": 1.7826086956521738,
+        "0000:07:00.0": 6.782608695652174
+      },
+      "mean_host_cpu_percent": 44.920824132508116,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 30944546816,
+        "0000:04:00.0": 13421772800,
+        "0000:07:00.0": 32546418688
+      },
+      "order": 5,
+      "owned_processes": 5,
+      "pair": 3,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 1602007040,
+        "0000:04:00.0": 1639972864,
+        "0000:07:00.0": 1602019328
+      },
+      "valid": true,
+      "variant": "A",
+      "verification_seconds": 0.8662144740010262,
+      "wall_seconds": 47.89946366000004,
+      "workload": "W1"
+    },
+    {
+      "assigned_frames": 240,
+      "assignments": {
+        "count": 41,
+        "histogram": {
+          "1": 14,
+          "10": 1,
+          "11": 1,
+          "12": 1,
+          "13": 1,
+          "15": 2,
+          "16": 6,
+          "2": 5,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "7": 1
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 9,
+          "10": 1,
+          "11": 1,
+          "12": 1,
+          "13": 1,
+          "15": 2,
+          "16": 6,
+          "2": 5,
+          "3": 3,
+          "4": 3,
+          "5": 2,
+          "6": 1,
+          "7": 1
+        },
+        "max": 16,
+        "mean": 5.853658536585366,
+        "median": 3,
+        "per_100": 17.083333333333332
+      },
+      "budget_remaining_before": 1380.5742227170012,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 1,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 5.069781252118723,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 112,
+        "0000:04:00.0/OPTIX": 81,
+        "0000:07:00.0/HIP": 47
+      },
+      "frames": 240,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 6.3478260869565215,
+        "0000:04:00.0": 3.0434782608695654,
+        "0000:07:00.0": 6.956521739130435
+      },
+      "mean_host_cpu_percent": 46.12433677098348,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 30944575488,
+        "0000:04:00.0": 13421772800,
+        "0000:07:00.0": 32546426880
+      },
+      "order": 6,
+      "owned_processes": 5,
+      "pair": 3,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 1602002944,
+        "0000:04:00.0": 1639972864,
+        "0000:07:00.0": 1602002944
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 0.8648290450000786,
+      "wall_seconds": 47.33932058699793,
+      "workload": "W1"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 160,
+        "histogram": {
+          "1": 160
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 154
+        },
+        "max": 1,
+        "mean": 1,
+        "median": 1.0,
+        "per_100": 100.0
+      },
+      "budget_remaining_before": 1331.1465093320003,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 6,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.536718742824376,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 62,
+        "0000:04:00.0/OPTIX": 55,
+        "0000:07:00.0/HIP": 43
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 19.7,
+        "0000:04:00.0": 4.42,
+        "0000:07:00.0": 13.72
+      },
+      "mean_host_cpu_percent": 65.92481873482305,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27260211200,
+        "0000:04:00.0": 9613344768,
+        "0000:07:00.0": 27260223488
+      },
+      "order": 1,
+      "owned_processes": 6,
+      "pair": 1,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 2
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3445116928,
+        "0000:04:00.0": 3544186880,
+        "0000:07:00.0": 3445133312
+      },
+      "valid": true,
+      "variant": "A",
+      "verification_seconds": 3.2948409600030573,
+      "wall_seconds": 104.11794659700172,
+      "workload": "W2"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 64,
+        "histogram": {
+          "1": 16,
+          "2": 13,
+          "3": 25,
+          "4": 7,
+          "5": 3
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 11,
+          "2": 13,
+          "3": 25,
+          "4": 7,
+          "5": 3
+        },
+        "max": 5,
+        "mean": 2.5,
+        "median": 3.0,
+        "per_100": 40.0
+      },
+      "budget_remaining_before": 1222.515752534,
+      "cpu_gate": {
+        "blocked_episodes": 2,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 8,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.5589661888499238,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 68,
+        "0000:04:00.0/OPTIX": 61,
+        "0000:07:00.0/HIP": 31
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 20.04,
+        "0000:04:00.0": 6.86,
+        "0000:07:00.0": 13.46
+      },
+      "mean_host_cpu_percent": 63.11597084328185,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27260387328,
+        "0000:04:00.0": 9613344768,
+        "0000:07:00.0": 30705324032
+      },
+      "order": 2,
+      "owned_processes": 5,
+      "pair": 1,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3445121024,
+        "0000:04:00.0": 3544186880,
+        "0000:07:00.0": 3443027968
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 3.307817142998829,
+      "wall_seconds": 102.63211681199755,
+      "workload": "W2"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 62,
+        "histogram": {
+          "1": 15,
+          "2": 9,
+          "3": 28,
+          "4": 7,
+          "5": 3
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 10,
+          "2": 9,
+          "3": 28,
+          "4": 7,
+          "5": 3
+        },
+        "max": 5,
+        "mean": 2.5806451612903225,
+        "median": 3.0,
+        "per_100": 38.75
+      },
+      "budget_remaining_before": 1115.3559856989996,
+      "cpu_gate": {
+        "blocked_episodes": 1,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 8,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.5507997196556411,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 68,
+        "0000:04:00.0/OPTIX": 61,
+        "0000:07:00.0/HIP": 31
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 24.4,
+        "0000:04:00.0": 9.38,
+        "0000:07:00.0": 7.12
+      },
+      "mean_host_cpu_percent": 63.07553701604028,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27260428288,
+        "0000:04:00.0": 9613344768,
+        "0000:07:00.0": 30703263744
+      },
+      "order": 3,
+      "owned_processes": 5,
+      "pair": 2,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3445137408,
+        "0000:04:00.0": 3544186880,
+        "0000:07:00.0": 3445104640
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 3.323025346002396,
+      "wall_seconds": 103.17257475099905,
+      "workload": "W2"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 160,
+        "histogram": {
+          "1": 160
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 154
+        },
+        "max": 1,
+        "mean": 1,
+        "median": 1.0,
+        "per_100": 100.0
+      },
+      "budget_remaining_before": 1007.6420392600012,
+      "cpu_gate": {
+        "blocked_episodes": 5,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 6,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.528598144553496,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 66,
+        "0000:04:00.0/OPTIX": 56,
+        "0000:07:00.0/HIP": 38
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 20.784313725490197,
+        "0000:04:00.0": 14.823529411764707,
+        "0000:07:00.0": 14.784313725490197
+      },
+      "mean_host_cpu_percent": 63.413956648140754,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27260239872,
+        "0000:04:00.0": 9613344768,
+        "0000:07:00.0": 27260272640
+      },
+      "order": 4,
+      "owned_processes": 6,
+      "pair": 2,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 2
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3445125120,
+        "0000:04:00.0": 3544186880,
+        "0000:07:00.0": 3445116928
+      },
+      "valid": true,
+      "variant": "A",
+      "verification_seconds": 3.317924569997558,
+      "wall_seconds": 104.67106778200105,
+      "workload": "W2"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 160,
+        "histogram": {
+          "1": 160
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 154
+        },
+        "max": 1,
+        "mean": 1,
+        "median": 1.0,
+        "per_100": 100.0
+      },
+      "budget_remaining_before": 898.423929241002,
+      "cpu_gate": {
+        "blocked_episodes": 7,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 8,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.5334962601163022,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 67,
+        "0000:04:00.0/OPTIX": 61,
+        "0000:07:00.0/HIP": 32
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 24.92,
+        "0000:04:00.0": 8.08,
+        "0000:07:00.0": 11.86
+      },
+      "mean_host_cpu_percent": 62.081901478956915,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27262337024,
+        "0000:04:00.0": 9609150464,
+        "0000:07:00.0": 27262341120
+      },
+      "order": 5,
+      "owned_processes": 6,
+      "pair": 3,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 2
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3443019776,
+        "0000:04:00.0": 3546284032,
+        "0000:07:00.0": 3442995200
+      },
+      "valid": true,
+      "variant": "A",
+      "verification_seconds": 3.32374646199969,
+      "wall_seconds": 104.33673962000103,
+      "workload": "W2"
+    },
+    {
+      "assigned_frames": 160,
+      "assignments": {
+        "count": 64,
+        "histogram": {
+          "1": 16,
+          "2": 12,
+          "3": 27,
+          "4": 6,
+          "5": 3
+        },
+        "initial": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "later_histogram": {
+          "1": 11,
+          "2": 12,
+          "3": 27,
+          "4": 6,
+          "5": 3
+        },
+        "max": 5,
+        "mean": 2.5,
+        "median": 3.0,
+        "per_100": 40.0
+      },
+      "budget_remaining_before": 789.5380643589997,
+      "cpu_gate": {
+        "blocked_episodes": 2,
+        "max_age_seconds": 1.5,
+        "sample_interval_seconds": 0.5,
+        "sampled_blocked_decisions": 8,
+        "threshold_percent": 80,
+        "window_seconds": 3.0
+      },
+      "exit_code": 0,
+      "fps": 1.5524718267917446,
+      "frame_devices": {
+        "0000:03:00.0/HIP": 67,
+        "0000:04:00.0/OPTIX": 61,
+        "0000:07:00.0/HIP": 32
+      },
+      "frames": 160,
+      "mean_gpu_percent": {
+        "0000:03:00.0": 18.58,
+        "0000:04:00.0": 7.62,
+        "0000:07:00.0": 12.88
+      },
+      "mean_host_cpu_percent": 63.142663084180015,
+      "min_free_vram_bytes": {
+        "0000:03:00.0": 27260387328,
+        "0000:04:00.0": 9611247616,
+        "0000:07:00.0": 30705319936
+      },
+      "order": 6,
+      "owned_processes": 5,
+      "pair": 3,
+      "peak_workers": {
+        "0000:03:00.0": 2,
+        "0000:04:00.0": 2,
+        "0000:07:00.0": 1
+      },
+      "reassignments": 0,
+      "refusals": 0,
+      "restarts": 0,
+      "sampled_worker_peak_bytes": {
+        "0000:03:00.0": 3445121024,
+        "0000:04:00.0": 3545235456,
+        "0000:07:00.0": 3443007488
+      },
+      "valid": true,
+      "variant": "B",
+      "verification_seconds": 3.314786737999384,
+      "wall_seconds": 103.06145157599894,
+      "workload": "W2"
+    }
+  ],
+  "status": "complete",
+  "summary": {
+    "W1": {
+      "A": {
+        "max": 5.010494516255296,
+        "median": 5.002149681506312,
+        "min": 4.993804846757329,
+        "n": 2
+      },
+      "B": {
+        "max": 5.069781252118723,
+        "median": 5.064173594139166,
+        "min": 5.046164457603529,
+        "n": 3
+      },
+      "change_percent": 1.2399451552232765
+    },
+    "W2": {
+      "A": {
+        "max": 1.536718742824376,
+        "median": 1.5334962601163022,
+        "min": 1.528598144553496,
+        "n": 3
+      },
+      "B": {
+        "max": 1.5589661888499238,
+        "median": 1.5524718267917446,
+        "min": 1.5507997196556411,
+        "n": 3
+      },
+      "change_percent": 1.2374054745984964
+    }
+  },
+  "timing_limitation": "Timer started immediately after subprocess creation returned; measured FPS excludes an unmeasured process creation interval.",
+  "total_campaign_elapsed_seconds": 1117.786158227998
+}
