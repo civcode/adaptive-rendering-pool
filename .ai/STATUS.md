@@ -8,5 +8,6 @@ Turn holder: Chat AI — handoff 0003 reviewed and closed (Phase A native valida
 - Phase A behaviour on `fix/phase-a`: default VRAM reserve 1024 MiB, effective >= largest selected floor + 256 MiB (Human User decision 2026-12-03); launches block on telemetry/eligibility loss, interrupt and stop after 10 s; unconfirmed refusal release is a diagnostic when all frames validated.
 - Defaults otherwise unchanged: policy v5, manifest arp-3, job schema 1; g6/cap3, 80% CPU gate, 5/3/30 s, RAM 4096 MiB, batch 4 / target 2 s. Both migration locks remain. Default 10-minute hardware budget.
 - Backlog (user-directed, not scheduled): reservation-based worker admission, [docs/proposals/reservation_admission.md](../docs/proposals/reservation_admission.md).
-- Open decisions: approve merging `fix/phase-a` into `main`.
+- Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so.
+- Open decisions: when to merge `fix/phase-a` into `main`.
 - Next: Phase B cleanup and Phase C low-risk performance items from the code review, on a new fix/ branch; check the OptiX interrupt path in the next native handoff.
