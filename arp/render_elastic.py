@@ -106,8 +106,9 @@ class WorkerAdmission:
         self.retry_after = {}
         self.await_release = set()
         self.telemetry_grace = TELEMETRY_GRACE_SECONDS
-        # Optional render_gain.MarginalGain: extra workers on a GPU must add throughput.
-        self.gain = None
+        # Optional render_gpu_gate.GpuUtilizationGate: extra workers on a GPU only while
+        # its filtered utilization is at or below the threshold.
+        self.gpu_gate = None
         self.lost_since = {'telemetry': {}, 'eligibility': {}}
 
     def _outage(self, kind, devices, now):
@@ -130,14 +131,24 @@ class WorkerAdmission:
         group = self.calibration_groups[bdf]
         peak = max((value for device, value in self.observed_peaks.items()
                     if self.calibration_groups[device] == group), default=0)
-        return max(self.estimate, (11 * peak + 9) // 10)
+        # The measured peak itself: the explicit reserve is the only safety margin.
+        return max(self.estimate, peak)
+
+    def reserve_for(self, bdf):
+        """Free VRAM to keep on `bdf`: the global reserve or the device's own, if larger.
+
+        One value governs a GPU: launches need the worker's peak plus this reserve,
+        free VRAM below it retires one worker gently, below half of it workers are
+        interrupted immediately.
+        """
+        return max(self.reserve, self.floors[bdf])
 
     def launch_floor(self, bdf):
-        return self.required_bytes(bdf) + max(self.reserve, self.floors[bdf])
+        return self.required_bytes(bdf) + self.reserve_for(bdf)
 
     def can_warm(self, bdf, free):
         return type(free) is int and free >= self.launch_floor(bdf) and (
-            self.required_bytes(bdf) > 0 or free > max(self.reserve, self.floors[bdf]))
+            self.required_bytes(bdf) > 0 or free > self.reserve_for(bdf))
 
     def can_start(self, bdf, free):
         return (bdf not in self.await_release and self.can_warm(bdf, free)
@@ -151,7 +162,7 @@ class WorkerAdmission:
         # materially increased headroom before retrying instead of cycling
         # through worker IDs at the same capacity.
         self.retry_after[bdf] = max(self.retry_after.get(bdf, 0),
-                                    failed_headroom + self.reserve)
+                                    failed_headroom + self.reserve_for(bdf))
 
     def confirm_release(self, bdf):
         self.await_release.discard(bdf)
@@ -200,7 +211,7 @@ class WorkerAdmission:
         eligible = set(eligible) - unavailable
         free = {**free, **dict.fromkeys(unavailable, 0)}
         critical = tuple(k for b, keys in by_device.items() if b not in lost
-                         if free[b] < max(self.floors[b], self.reserve // 2)
+                         if free[b] < self.reserve_for(b) // 2
                          for k in keys)
         if critical:
             for k in critical:
@@ -225,7 +236,7 @@ class WorkerAdmission:
                 self.good.clear()
                 self.until[b] = now + self.cooldown
                 return Decision(retire=tuple(waiting))
-            if free[b] < self.reserve:
+            if free[b] < self.reserve_for(b):
                 self.good.pop(b, None)
                 self.bad.setdefault(b, now)
                 if now - self.bad[b] >= self.down and keys and not any(live[k].stopping for k in keys):
@@ -245,7 +256,7 @@ class WorkerAdmission:
         if lost or ineligible:
             self.good.clear()
             return Decision()
-        if any(keys and free[b] < self.reserve for b, keys in by_device.items()):
+        if any(keys and free[b] < self.reserve_for(b) for b, keys in by_device.items()):
             self.good.clear()
             return Decision()
         if any(not s.warmed or s.stopping for s in live.values()):
@@ -264,12 +275,10 @@ class WorkerAdmission:
         if not feasible and not live:
             return Decision(stop=('no GPU worker fits with required VRAM reserve' if self.optional_devices
                                   else 'no HIP worker fits with required VRAM reserve'))
-        if self.gain is not None and not self.required:
-            # One measurement at a time: no launch anywhere while a trial is open, and
-            # an extra worker only with a clean baseline and below the GPU's useful cap.
-            if self.gain.trial_open:
-                return Decision()
-            feasible = [b for b in feasible if self.gain.may_add(b, len(by_device[b]), now, pending)]
+        if self.gpu_gate is not None and not self.required:
+            # The first worker on a GPU is not gated; another one only while the GPU
+            # is measurably not saturated by the workers it already has.
+            feasible = [b for b in feasible if not by_device[b] or self.gpu_gate.allows(b, now)]
         # Avoid starting another persistent process for only a few tail frames,
         # unless an explicit exact constraint still needs startup frames.
         if not self.required and live and pending < 2 * (len(live) + 1):

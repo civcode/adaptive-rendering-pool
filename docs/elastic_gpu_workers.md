@@ -29,10 +29,11 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | --- | --- |
 | Configured scope | Enabled devices in a reviewed local policy; no preselected hardware |
 | Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
-| Live VRAM floor and reserve | 512 MiB per-device floor (any vendor); default reserve 1024 MiB (1,073,741,824 bytes); the effective reserve is at least the largest selected device floor + 256 MiB (`VRAM_RESERVE_RAISED` on stderr when raised) |
+| Live VRAM reserve | 512 MiB per GPU (minimum 512; a device's larger `min_free_mib` applies to that GPU). Launch needs measured worker peak + reserve; below the reserve one worker retires; below half of it workers are interrupted |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
+| Per-GPU utilization launch gate | another worker only at ≤ 90% filtered utilization (10 s window); no utilization-based stop |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -61,18 +62,18 @@ normal final drain.
   to change the launch gate. There is no separate external CPU target or CPU-driven
   stop, retirement or grant change. Exact jobs can still time out waiting for safe
   admission.
-- VRAM learning is per job and device/backend, using a conservative margin on
-  measured process peaks and startup device-free delta; equivalent configured
+- VRAM learning is per job and device/backend, using the measured process peaks
+  and startup device-free delta (no extra margin: the reserve is the only one); equivalent configured
   calibration groups can share measurements. `--worker-vram-estimate-mib` is an optional
   lower-bound hint, not a hardcoded estimate or a reservation. Start one worker
   at a time and validate its first frame and telemetry before further launches.
-  Require estimate plus effective reserve for spawn and first-frame dispatch,
-  and enforce the floor on later leases. Set `--gpu-vram-reserve-mib` to raise the
-  reserve (fractional MiB allowed, rounded up to whole bytes). Reset stable-headroom dwell on invalid
+  Require the learned peak plus the reserve for spawn and first-frame dispatch,
+  and the reserve on later leases. Set `--gpu-vram-reserve-mib` to change the
+  reserve (at least 512; fractional MiB allowed, rounded up to whole bytes). Reset stable-headroom dwell on invalid
   samples or calibration gaps. See [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
 - Ordinary elastic jobs avoid tail launches. Free VRAM between the reserve and
-  `max(floor, reserve/2)` is the drain band: no new leases, and after the
-  scale-down delay one worker retires at a frame boundary. Below that, critical
+  half the reserve is the drain band: no new leases, and after the
+  scale-down delay one worker retires at a frame boundary. Below half, critical
   pressure interrupts affected owned workers (SIGINT; Blender cancels the render,
   the worker reports `interrupted` and exits 1, which counts as cooperative only
   after the supervisor's own signal). Missing GPU memory telemetry or vendor
@@ -96,19 +97,20 @@ normal final drain.
   `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
-- Marginal gain (`--worker-marginal-gain-percent`, policy `arp.marginal_gain_percent`,
-  default 10, 0 disables; disabled for exact counts): an extra worker on a GPU that
-  already has warm workers is a trial. ARP measures that GPU's throughput relative to
-  the other GPUs (rates from intervals between worker-side frame finish times, so
-  scene-cost changes cancel) in a clean window before the launch and after the new
-  worker's first two frames, with the standard error taken from the job's own frame
-  intervals. It keeps the worker if gain - 2 SE >= the threshold and retires it
-  (cooperatively, frames requeued) if gain + 2 SE < the threshold; otherwise it keeps
-  measuring up to `marginal_gain_window_frames` (default 8) x 6 frames and then caps
-  the GPU at its current count. Retired or capped GPUs get no further trials in that
-  job. No launches happen anywhere while a trial is open, a trial needs enough
-  unassigned frames to finish, and verdicts are listed in the manifest under
-  `worker_admission.marginal_gain`. Nothing is learned from earlier jobs.
+- GPU utilization (`--worker-admission-gpu-threshold-percent`, policy
+  `arp.gpu_admission_threshold_percent`, default 90, 0 disables; window
+  `arp.gpu_admission_window_seconds`, default 10; not used for exact counts):
+  another worker may start on a GPU that already has workers only while that GPU's
+  filtered utilization is at or below the threshold. The filter is the mean of the
+  vendor's whole-GPU busy readings (amdgpu sysfs `gpu_busy_percent` every 0.5 s,
+  `nvidia-smi utilization.gpu` every device poll) over the trailing window, using
+  only readings since that GPU's last worker change (spawn, warm, drain, interrupt,
+  exit), so each step waits a full window. Missing, stale (> 3 device polls, at
+  least 6 s) or invalid readings block extra workers on that GPU (fail closed); the
+  first worker on a GPU is never gated. Other GPUs are unaffected by a change on one
+  GPU. Every reading goes to `gpu-samples.jsonl`; each spawn event carries the
+  observation, and the manifest records settings and blocked episodes under
+  `worker_admission.gpu_admission`. Utilization never stops or retires workers.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
   the cooperative grace; a second signal sends the interrupt to owned workers
   at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its
@@ -129,7 +131,7 @@ normal final drain.
   "asset": ["textures"],
   "samples": 16,
   "worker_vram_estimate_mib": 0,
-  "gpu_vram_reserve_mib": 1024,
+  "gpu_vram_reserve_mib": 512,
   "max_workers_per_gpu": 3
 }
 ```

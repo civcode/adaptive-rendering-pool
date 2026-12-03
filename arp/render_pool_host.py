@@ -25,7 +25,7 @@ import uuid
 from arp import render_scheduler as rs
 from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
 from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
-from arp.render_gain import MarginalGain
+from arp.render_gpu_gate import GpuUtilizationGate
 from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
 from arp.render_capacity import process_vram_snapshot, capacity_refusal
 from arp.render_cpu_gate import CpuAdmissionGate
@@ -291,6 +291,15 @@ def cooperative_exit(worker, returncode):
     return worker.stop_stage > 0 and returncode in (1, 2, -signal.SIGINT, -signal.SIGTERM)
 
 
+def amd_busy_percent(bdf):
+    """amdgpu whole-GPU busy percent from sysfs, or None if unreadable or out of range."""
+    try:
+        value = float((Path('/sys/bus/pci/devices') / bdf / 'gpu_busy_percent').read_text())
+    except (OSError, ValueError):
+        return None
+    return value if 0 <= value <= 100 else None
+
+
 def configured_admission(opts, policy):
     layout = opts.gpu_worker_layout
     floors, groups, nvidia = {}, {}, set()
@@ -325,7 +334,7 @@ def admission_record(opts, admission):
                 poll_seconds=opts.poll, device_poll_seconds=opts.device_poll,
                 stop_grace_seconds=opts.stop_grace,
                 cpu_admission_threshold_percent=opts.cpu_admission_threshold,
-                marginal_gain_config=getattr(opts, 'marginal_gain', None))
+                gpu_admission_config=getattr(opts, 'gpu_admission', None))
 
 
 def worker_command(opts, scene, device, threads, identity, directory, name):
@@ -459,20 +468,6 @@ def throughput_summary(completions, events, render_seconds):
         backends={b: dict(frames=n, fps_render_phase=rate(n, render_seconds)) for b, n in sorted(backends.items())})
 
 
-def frame_finish_monotonic(record, started, collected):
-    """Worker-side finish time of a validated frame, in CLOCK_MONOTONIC seconds.
-
-    Linux shares CLOCK_MONOTONIC across processes, so the supervisor's polling delay
-    does not blur frame timing. A missing stamp, or one before the pool started or
-    after collection, falls back to the supervisor's collection time.
-    """
-    value = record.get('finished_monotonic')
-    if (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            and started <= value <= collected + 1e-3):
-        return float(value)
-    return collected
-
-
 def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
              probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
              ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
@@ -543,9 +538,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     completions_path = session/'completions.jsonl'
     completion_times = []
     worker_runtime = {}
-    gain_config = getattr(opts, 'marginal_gain', None)
-    gain = MarginalGain(**gain_config) if gain_config and not admission.required else None
-    admission.gain = gain
+    gpu_config = getattr(opts, 'gpu_admission', None)
+    gpu_gate = (GpuUtilizationGate(gpu_config['threshold'], gpu_config['window'],
+                                   max_age=max(6., 3 * opts.device_poll))
+                if gpu_config and not admission.required else None)
+    admission.gpu_gate = gpu_gate
+    amd_layout = [b for b in admission.layout if b not in admission.optional_devices]
+    gpu_samples_path = session/'gpu-samples.jsonl'
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
     metrics_context = None
@@ -572,11 +571,16 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                        pid=worker.process.pid, backend=worker.device.backend.upper())
         admission_events.append(row)
         note('WORKER_ADMISSION', row)
-        if gain is not None and worker is not None and action in ('warm', 'drain', 'interrupt', 'exit'):
-            # Any change in who renders invalidates the throughput windows, except the
-            # trial worker warming up, which the trial itself waits for.
-            if not (action == 'warm' and gain.trial is not None and gain.trial.worker == worker.name):
-                gain.membership_changed(time.monotonic(), worker=worker.name)
+        if gpu_gate is not None and worker is not None and action in (
+                'spawn', 'warm', 'drain', 'interrupt', 'exit'):
+            # Utilization from before this change describes another worker count.
+            gpu_gate.membership_changed(worker.device.bdf, time.monotonic())
+
+    def record_gpu_sample(bdf, at, percent, source):
+        # Every raw utilization sample, so the GPU admission filter can be replayed.
+        with gpu_samples_path.open('a') as f:
+            f.write(json.dumps(dict(seconds=at-started, bdf=bdf, percent=percent, source=source),
+                               sort_keys=True)+'\n')
 
     def nv_entry(bdf):
         if nv_data is None or not 0 <= time.monotonic()-nv_data['started'] <= 5:
@@ -605,7 +609,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             bucket = snapshot.get(bdf)
             if sample_started >= exited_at and isinstance(bucket, dict) and pid not in bucket:
                 free = read_free(bdf)
-                if type(free) is int and free >= max(admission.reserve, admission.floors[bdf], restore):
+                if type(free) is int and free >= max(admission.reserve_for(bdf), restore):
                     del refused_pids[bdf, pid]
                     if not any(b == bdf for b, _ in refused_pids):
                         admission.confirm_release(bdf)
@@ -623,9 +627,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 for frame in new:
                     row = ledger.done[frame]
                     completion_times.append((seconds, row['bdf'], worker.device.backend.upper()))
-                    if gain is not None:
-                        gain.completion(frame_finish_monotonic(row, started, started + seconds),
-                                        row['bdf'], worker.name)
                     f.write(json.dumps(dict(seconds=seconds, frame_id=frame,
                         bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
                         threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
@@ -731,7 +732,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         free = read_free(worker.device.bdf)
                         # Do not reinterpret a critical pressure event or an
                         # unavailable fresh reading as an ordinary refusal.
-                        if type(free) is not int or free < max(admission.reserve, admission.floors[worker.device.bdf]):
+                        if type(free) is not int or free < admission.reserve_for(worker.device.bdf):
                             refused = False
                         else:
                             capacity_refusals += 1
@@ -776,25 +777,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     else:
                         ledger.release(key)
                         restarts[key] = 0
-            if gain is not None:
-                if gain.trial_open and not ledger.pending:
-                    gain.job_tail(time.monotonic())
-                    v = gain.verdicts[-1]
-                    event('marginal-gain', None, verdict=v.action, method=v.method, gain=None, noise=None,
-                          gpu=v.bdf, **v.detail)
-                verdict = gain.update(time.monotonic())
-                if verdict is not None:
-                    trial_worker = workers.get(verdict.key)
-                    event('marginal-gain', trial_worker if trial_worker and trial_worker.name == verdict.worker else None,
-                          verdict=verdict.action, method=verdict.method, gain=verdict.gain, noise=verdict.noise,
-                          gpu=verdict.bdf, **verdict.detail)
-                    if (verdict.action == 'retire' and trial_worker is not None
-                            and trial_worker.name == verdict.worker and trial_worker.stop_at is None):
-                        retire_worker(verdict.key)
-                    elif verdict.action in ('keep', 'inconclusive'):
-                        # The trial worker remains active: subsequent baselines must
-                        # exclude samples taken before this membership change.
-                        gain.membership_changed(time.monotonic(), worker=verdict.worker)
             if (not full_layout_reached
                     and admission.full_layout_warmed(slot_states())):
                 full_layout_reached = True
@@ -809,10 +791,18 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     for key, value in gpu_busy.items():
                         total, count = gpu_samples.get(key, (0., 0))
                         gpu_samples[key] = (total+value, count+1)
+                    if gpu_gate is not None:
+                        received = time.monotonic()
+                        for key in admission.optional_devices:
+                            gpu_gate.add(key, received, gpu_busy.get(key))
+                            record_gpu_sample(key, received, gpu_busy.get(key), 'nvidia-smi')
                 except Exception as exc:
                     allowed, gpu_busy = {}, {}
                     snapshot_time = now
                     note('PROBE_FAILED', str(exc))
+                    if gpu_gate is not None:
+                        for key in admission.optional_devices:
+                            gpu_gate.invalidate(key)
                 have_snapshot = True
                 probe_future = None
             if probe_future is None and now - last_devices >= opts.device_poll:
@@ -981,6 +971,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 if cpu_gate_blocked and not cpu_gate.observation(time.monotonic())['blocked']:
                     note('CPU_ADMISSION_RESUMED', cpu_gate.observation(time.monotonic()))
                     cpu_gate_blocked = False
+                if gpu_gate is not None:
+                    for bdf in amd_layout:
+                        busy_time, busy = time.monotonic(), amd_busy_percent(bdf)
+                        gpu_gate.add(bdf, busy_time, busy)
+                        record_gpu_sample(bdf, busy_time, busy, 'amdgpu sysfs')
                 last_sample = now
             if now - last_feedback >= opts.feedback_seconds:
                 observation = weighted_observation(window, desired)
@@ -1048,20 +1043,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                       for k, w in workers.items() if k != key)
                         workers[key] = launch(launch_opts, scene, key, device, cap, identity, session, lock_fd, note)
                         launch_headroom[workers[key].name] = free_before_launch
-                        if gain is not None:
-                            # All marginal-gain times are CLOCK_MONOTONIC seconds, like admission.decide.
-                            now_mono = time.monotonic()
-                            try:
-                                if sharing:
-                                    gain.start_trial(device.bdf, key, workers[key].name, sharing, now_mono)
-                                else:
-                                    gain.membership_changed(now_mono, worker=workers[key].name)
-                            except ValueError:
-                                gain.membership_changed(now_mono, worker=workers[key].name)
                         event('spawn', workers[key], threads=cap,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
                               free_before_launch_bytes=free_before_launch,
                               cpu_gate=gate, cpu_gate_seconds=check_time-started,
+                              gpu_gate=(gpu_gate.observation(device.bdf, check_time)
+                                        if gpu_gate is not None else None),
                               eligible_since_seconds=(decision.eligible_since-started
                                   if decision.eligible_since is not None else None),
                               decision_seconds=decision.decision_time-started)
@@ -1093,7 +1080,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 if not admission.dispatch_allowed(key, slot_states()):
                     continue
                 free = read_free(worker.device.bdf)
-                if type(free) is not int or free < max(admission.reserve, admission.floors[worker.device.bdf]):
+                if type(free) is not int or free < admission.reserve_for(worker.device.bdf):
                     # Reconsider the pressure decision on the next loop;
                     # do not dispatch against this fresh failed reading.
                     continue
@@ -1142,7 +1129,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                 note('URGENT_STOP', key, 'second stop signal received')
                             if ((stop and stop.startswith('Stopped (safety)')) or signals_received > 1
                                     or type(free) is not int
-                                    or free < max(admission.floors[bdf], admission.reserve // 2)):
+                                    or free < admission.reserve_for(bdf) // 2):
                                 retire_worker(key, urgent=True)
                                 if type(free) is not int:
                                     stop = stop or 'GPU memory telemetry lost during cleanup'
@@ -1231,10 +1218,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     final_required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
                     capacity_refusals=capacity_refusals, retry_after_free_bytes=admission.retry_after,
                     unconfirmed_refusal_pids=sorted('%s pid %d' % key for key in refused_pids),
-                    marginal_gain=(dict(enabled=True, min_gain=gain.min_gain, window_frames=gain.window_frames,
-                                        caps=dict(gain.cap),
-                                        verdicts=[dict(vars(v)) for v in gain.verdicts])
-                                   if gain is not None else dict(enabled=False)),
+                    gpu_admission=(dict(enabled=True, threshold_percent=gpu_gate.threshold,
+                                        window_seconds=gpu_gate.window, max_age_seconds=gpu_gate.max_age,
+                                        min_samples=gpu_gate.min_samples, amd_sample_interval_seconds=.5,
+                                        nvidia_sample_interval_seconds=opts.device_poll,
+                                        blocked_episodes=dict(gpu_gate.blocked_episodes),
+                                        samples=str(gpu_samples_path) if gpu_samples_path.exists() else None)
+                                   if gpu_gate is not None else dict(enabled=False)),
                     unconfirmed_releases=sorted(admission.await_release)))
 
 

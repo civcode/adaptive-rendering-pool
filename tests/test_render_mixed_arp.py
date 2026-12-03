@@ -16,7 +16,8 @@ POLICY = {'devices': [dict(name='HIP', bdf=A, backend='HIP', vendor='amd'),
 
 
 class MixedTests(unittest.TestCase):
-    def run_mixed(self, kind=None, frame=None, missing=False, only=False, fault=False, release=True, exact=False):
+    def run_mixed(self, kind=None, frame=None, missing=False, only=False, fault=False, release=True, exact=False,
+                  busy=None, gate=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         h = Harness(Path(tmp.name))
@@ -41,11 +42,12 @@ class MixedTests(unittest.TestCase):
                         inventory={N: dict(uuid='fake-stable', free_bytes=free(N))},
                         compute_processes={N: live})
         def probe(policy, minimum, note):
-            return {d.bdf: (d, {'free_mib': 10000}) for d in map(rs.Device.from_config, policy['devices'])}, {}
+            devices = {d.bdf: (d, {'free_mib': 10000}) for d in map(rs.Device.from_config, policy['devices'])}
+            return devices, {b: v for b, v in (busy or {}).items() if b in devices}
         class SimSafety(Safety):
             def check(self, devices):
                 return 'simulated NVRM Xid' if fault and h.workers_by_bdf(N) else None
-        ledger, s = h.run(opts(layout=layout), free, n=60, process_probe=h.processes,
+        ledger, s = h.run(opts(layout=layout, gpu_admission=gate), free, n=60, process_probe=h.processes,
                           policy=POLICY, device_probe=probe, nvidia_probe=nv,
                           admission_obj=c, safety=SimSafety())
         self.assertTrue(all(w.process.returncode is not None for w in h.spawned))
@@ -58,12 +60,23 @@ class MixedTests(unittest.TestCase):
         self.assertEqual([d.bdf for d, _, _ in allowed], [N])
         self.assertFalse(rs.eligibility(arp_layout_policy(POLICY, {A}), measurements)[0])
 
+    def test_nvidia_utilization_comes_from_the_probe_and_amd_from_sysfs(self):
+        import json
+        gate = dict(threshold=90., window=.05)
+        h, ledger, s = self.run_mixed(busy={N: 97.}, gate=gate)
+        self.assertIsNone(s['stop'])
+        admission = s['worker_admission']
+        self.assertTrue(admission['gpu_admission']['enabled'])
+        rows = [json.loads(line) for line in Path(admission['gpu_admission']['samples']).read_text().splitlines()]
+        self.assertTrue(any(r['bdf'] == N and r['source'] == 'nvidia-smi' and r['percent'] == 97. for r in rows))
+        self.assertTrue(any(r['bdf'] == A and r['source'] == 'amdgpu sysfs' for r in rows))
+
     def test_separate_memory_calibration(self):
         h, ledger, s = self.run_mixed()
         self.assertIsNone(s['stop'])
         self.assertEqual({r['backend'] for r in ledger.done.values()}, {'HIP', 'OPTIX'})
         a = s['worker_admission']
-        self.assertEqual(a['final_required_worker_bytes'], {A: 3_300_000_000, N: 2_200_000_000})
+        self.assertEqual(a['final_required_worker_bytes'], {A: 3_000_000_000, N: 2_000_000_000})
         events = h.events(s)
         start = next(e for e in events if e['action']=='spawn' and e['bdf']==A)
         self.assertEqual(start['estimated_worker_bytes'], 0)

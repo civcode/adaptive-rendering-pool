@@ -300,7 +300,7 @@ class LayoutLifecycleTests(unittest.TestCase):
         self.assertGreater(observed['peak_workers'][A], 3)
         self.assertGreater(observed['peak_workers'][B], 2)
         self.assertTrue(observed['observed_worker_peak_bytes'])
-        self.assertGreaterEqual(observed['final_required_worker_bytes'][A], 3300000000)
+        self.assertGreaterEqual(observed['final_required_worker_bytes'][A], 3000000000)
         for event in observed['events']:
             if event['action'] == 'spawn':
                 self.assertFalse(event['cpu_gate']['blocked'])
@@ -450,15 +450,15 @@ class LayoutCliTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('--launch-min-free')+1], '5246')
         self.assertEqual(cmd[cmd.index('--min-free')+1], '1908')
 
-    def test_reserve_is_raised_to_floor_plus_drain_band(self):
+    def test_reserve_is_the_single_vram_setting(self):
         argv = self.argv()
         index = argv.index('--gpu-vram-reserve-mib')
         del argv[index:index+2]
-        banded = (512 + 256) * 2**20  # 512 MiB floor + 256 MiB drain band
+        with self.assertRaises(SystemExit):
+            arguments(argv+['--gpu-vram-reserve-mib', '488.28125'])  # below the 512 MiB minimum
         for extra, reserve, launch, floor in (
-                ([], banded, '4106', '768'),  # fixture policy still says 512 MiB
-                (['--gpu-vram-reserve-mib', '512'], banded, '4106', '768'),
-                (['--gpu-vram-reserve-mib', '488.28125'], banded, '4106', '768'),
+                ([], 512 * 2**20, '3850', '512'),  # fixture policy: 512 MiB, used as is
+                (['--gpu-vram-reserve-mib', '512'], 512 * 2**20, '3850', '512'),
                 (['--gpu-vram-reserve-mib', '1024'], 2**30, '4362', '1024')):
             with self.subTest(extra=extra):
                 o, policy = arguments(argv+extra)
@@ -476,9 +476,11 @@ class LayoutCliTests(unittest.TestCase):
             custom = Path(tmp)/'config.json'
             custom.write_text(json.dumps(policy))
             o, policy = arguments(argv+['--config', str(custom)])
-        # A higher device floor raises the job reserve to keep the drain band.
-        self.assertEqual(o.worker_vram_reserve_bytes, (1024 + 256) * 2**20)
-        self.assertEqual(configured_admission(o, policy).launch_floor(A), 3500000000 + (1024 + 256) * 2**20)
+        # A device's larger min_free_mib is that GPU's reserve; the global value is unchanged.
+        self.assertEqual(o.worker_vram_reserve_bytes, 512 * 2**20)
+        admission = configured_admission(o, policy)
+        self.assertEqual(admission.reserve_for(A), 2**30)
+        self.assertEqual(admission.launch_floor(A), 3500000000 + 2**30)
 
     def test_auto_layout_no_aggregate_ceiling_and_policy_still_enforced(self):
         argv = self.argv()

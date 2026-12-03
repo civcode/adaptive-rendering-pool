@@ -34,14 +34,14 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(c.can_start(n, 536870912))
         self.assertTrue(c.can_start(n, 536870913))
         c.observe_peak(A, 1000000000)
-        self.assertEqual(c.required_bytes(B), 1100000000)
+        self.assertEqual(c.required_bytes(B), 1000000000)
         self.assertEqual(c.required_bytes(n), 0)
         c.observe_peak(n, 2000000001)
-        self.assertEqual(c.required_bytes(n), 2200000002)
-        self.assertEqual(c.launch_floor(n), 2736870914)
-        self.assertEqual(c.required_bytes(A), 1100000000)
+        self.assertEqual(c.required_bytes(n), 2000000001)
+        self.assertEqual(c.launch_floor(n), 2536870913)
+        self.assertEqual(c.required_bytes(A), 1000000000)
         c.observe_peak(n, 1)
-        self.assertEqual(c.required_bytes(n), 2200000002)
+        self.assertEqual(c.required_bytes(n), 2000000001)
         with self.assertRaises(ValueError):
             WorkerAdmission(layout, 0, 512000000, floor,
                             calibration_groups={A: 'hip'})
@@ -154,13 +154,15 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(c.can_start(A, 4012000000))
         self.assertFalse(c.can_start(A, 4011999999))
 
-    def test_512_mb_reserve_breach_is_immediately_critical(self):
+    def test_below_half_the_reserve_is_immediately_critical(self):
         c = WorkerAdmission({A: 3, B: 2}, 3500000000, 512000000,
                             {A: 512000000, B: 512000000})
         live = {A1: WARM, B1: WARM}
-        d = c.decide(0, {A: 512000000, B: 9000000000}, {A, B}, live, 80)
+        d = c.decide(0, {A: 511999999, B: 9000000000}, {A, B}, live, 80)
+        self.assertFalse(d.interrupt)          # below the reserve: gentle retirement only
+        d = c.decide(1, {A: 256000000, B: 9000000000}, {B}, live, 80)
         self.assertFalse(d.interrupt)
-        d = c.decide(1, {A: 511999999, B: 9000000000}, {B}, live, 80)
+        d = c.decide(2, {A: 255999999, B: 9000000000}, {B}, live, 80)
         self.assertEqual(d.interrupt, (A1,))
         self.assertIsNone(d.stop)
 

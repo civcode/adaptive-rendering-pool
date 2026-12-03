@@ -38,7 +38,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([(d['bdf'], d['backend'], d['enabled'], d['min_free_mib'])
                           for d in policy['devices']],
                          [('0001:65:00.0', 'HIP', False, 512), ('0002:af:00.0', 'OPTIX', False, 512)])
-        self.assertEqual(policy['arp']['gpu_vram_reserve_bytes'], 1073741824)
+        self.assertEqual(policy['arp']['gpu_vram_reserve_bytes'], 536870912)
 
     def test_missing_vendor_is_independent(self):
         policy, warnings = discover_policy(self.runner(amd=FileNotFoundError('missing')))
@@ -104,7 +104,7 @@ class DiscoveryTests(unittest.TestCase):
             path.write_bytes(POLICY_PATH.read_bytes())
             self.assertEqual(arp_cli.default_policy_path(), path)
             a, _ = arp_cli.arguments(['--scene', 'x.blend', '--output-dir', 'out', '--frames', '1'])
-            self.assertEqual(a.worker_vram_reserve_bytes, 768*2**20)
+            self.assertEqual(a.worker_vram_reserve_bytes, 512*2**20)
 
     def test_old_policy_schema_is_rejected(self):
         policy, _ = discover_policy(self.runner())

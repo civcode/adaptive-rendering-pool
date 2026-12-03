@@ -32,8 +32,8 @@ class StrictArpCliTests(unittest.TestCase):
         self.assertEqual((a.threads_per_worker, a.admission.total_limit, a.cpu_admission_threshold,
                           a.worker_scale_up_seconds), (6, 9, 80, 5))
         self.assertEqual(a.persistent_data, 'on')
-        # The fixture policy's 512 MiB is raised to the NVIDIA floor + 256 MiB drain band.
-        self.assertEqual(a.worker_vram_reserve_bytes, 768*2**20)
+        # The fixture policy's 512 MiB is used as is (no automatic raise).
+        self.assertEqual(a.worker_vram_reserve_bytes, 512*2**20)
         self.assertEqual(a.requested_reserve_bytes, 512*2**20)
         self.assertEqual((a.samples, a.width, a.height, a.fps), (2, 1280, 720, None))
         b, _ = arguments(BASE + ['--max-workers-per-gpu', 'uncapped', '--threads-per-worker', '4',
@@ -42,6 +42,30 @@ class StrictArpCliTests(unittest.TestCase):
         self.assertEqual(b.gpu_worker_layout, dict.fromkeys(BDFS, None))
         self.assertEqual((b.admission.total_limit, b.threads_per_worker, b.cpu_admission_threshold,
                           b.worker_scale_up_seconds, b.fps), (None, 4, 75, 2, 24))
+
+    def test_gpu_admission_threshold(self):
+        a, _ = arguments(BASE)
+        self.assertEqual(a.gpu_admission, dict(threshold=90., window=10.))
+        b, _ = arguments(BASE + ['--worker-admission-gpu-threshold-percent', '85'])
+        self.assertEqual(b.gpu_admission['threshold'], 85.)
+        c, _ = arguments(BASE + ['--worker-admission-gpu-threshold-percent', '0'])
+        self.assertIsNone(c.gpu_admission)
+        for bad in ('-1', '100.5', 'nan'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                arguments(BASE + ['--worker-admission-gpu-threshold-percent', bad])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'policy.json'
+            for window, ok in ((30, True), (1, False), (121, False)):
+                policy = json.loads(POLICY_PATH.read_text())
+                policy['arp'].update(gpu_admission_threshold_percent=80, gpu_admission_window_seconds=window)
+                path.write_text(json.dumps(policy))
+                with self.subTest(window=window):
+                    if ok:
+                        d, _ = arguments(BASE + ['--config', str(path)])
+                        self.assertEqual(d.gpu_admission, dict(threshold=80., window=30.))
+                    else:
+                        with self.assertRaises(SystemExit):
+                            arguments(BASE + ['--config', str(path)])
 
     def test_job_configuration_and_cli_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +80,7 @@ class StrictArpCliTests(unittest.TestCase):
             self.assertEqual((a.scene, a.out, a.asset),
                              (str(root/'scene.blend'), str(root/'unused'), [str(root/'textures')]))
             self.assertEqual((a.samples, a.estimate_bytes, a.worker_vram_reserve_bytes),
-                             (16, int(2048.5*2**20), 768*2**20))
+                             (16, int(2048.5*2**20), 512*2**20))
             self.assertEqual(a.gpu_worker_layout, {BDFS[1]: 2})
             b, _ = arguments(['--job-config', str(path), '--samples', '8',
                               '--asset', 'other', '--max-workers-per-gpu', '3',
@@ -108,8 +132,8 @@ class StrictArpCliTests(unittest.TestCase):
             config.write_text(json.dumps(policy))
             job = Path(tmp)/'job.json'
             job.write_text('{}')
-            for extra, reserve in (([], 2**30), (['--job-config', str(job)], 2**30),
-                                   (['--gpu-vram-reserve-mib', '512'], 768*2**20)):
+            for extra, reserve in (([], 512*2**20), (['--job-config', str(job)], 512*2**20),
+                                   (['--gpu-vram-reserve-mib', '512'], 512*2**20)):
                 a, _ = arguments(BASE + ['--config', str(config)] + extra)
                 self.assertEqual(a.worker_vram_reserve_bytes, reserve)
 
@@ -117,10 +141,9 @@ class StrictArpCliTests(unittest.TestCase):
         a, _ = arguments(BASE + ['--gpu-worker-limits', '0000:04:00.0=2', '--gpu-vram-reserve-mib', '600'])
         self.assertEqual(a.gpu_worker_layout, {BDFS[1]: 2})
         self.assertEqual((a.admission.total_limit, a.threads_per_worker,
-                          a.worker_vram_reserve_bytes), (2, 6, 768*2**20))
-        a, _ = arguments(BASE + ['--gpu-vram-reserve-mib', '488.28125'])
-        self.assertEqual(a.gpu_worker_layout, dict.fromkeys(BDFS, 3))
-        self.assertEqual(a.worker_vram_reserve_bytes, 768*2**20)
+                          a.worker_vram_reserve_bytes), (2, 6, 600*2**20))
+        with self.assertRaises(SystemExit):
+            arguments(BASE + ['--gpu-vram-reserve-mib', '488.28125'])  # below 512 MiB
         for invalid in ('-600', 'nan', 'inf'):
             self.reject(BASE + ['--gpu-vram-reserve-mib', invalid])
 
@@ -167,8 +190,9 @@ class StrictArpCliTests(unittest.TestCase):
             a, _ = arguments(BASE + ['--config', str(path), '--samples', '9'])
         self.assertEqual((a.batch_frames, a.restart_delay, a.poll, a.device_poll), (5, 1.5, .2, 1))
         self.assertEqual((a.samples, a.denoise, a.worker_vram_reserve_bytes, a.worker_cooldown_seconds),
-                         (9, 'on', (768 + 256)*2**20, .5))  # raised above the 768 MiB floor
+                         (9, 'on', 600000000, .5))  # used as configured
         self.assertEqual(a.admission.floors[BDFS[2]], 768*2**20)
+        self.assertEqual(a.admission.reserve_for(BDFS[2]), 768*2**20)  # device's larger value
 
     def test_rejects_bad_config_types_ranges_and_obsolete_keys(self):
         base_policy = (POLICY_PATH).read_text()

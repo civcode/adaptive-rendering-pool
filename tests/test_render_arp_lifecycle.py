@@ -310,12 +310,12 @@ class RefusalRecoveryTests(unittest.TestCase):
         learned = s['worker_admission']['observed_worker_peak_bytes']
         self.assertEqual(learned[B], 5_000_000_000)
         required = s['worker_admission']['final_required_worker_bytes']
-        self.assertEqual(required[A], (11*5_000_000_000 + 9)//10)
-        self.assertEqual(required[B], (11*5_000_000_000 + 9)//10)
+        self.assertEqual(required[A], 5_000_000_000)   # the measured peak, no hidden margin
+        self.assertEqual(required[B], 5_000_000_000)
         events = self.h.events(s, 'memory-estimate')
         self.assertTrue(events)
-        self.assertTrue(any(e['required_bytes'] > e['process_peak_bytes'] for e in events))
-        self.assertTrue(all(e['estimated_worker_bytes'] >= 3_300_000_000
+        self.assertTrue(all(e['required_bytes'] >= e['process_peak_bytes'] for e in events))
+        self.assertTrue(all(e['estimated_worker_bytes'] >= 3_000_000_000
                             for e in self.h.events(s, 'spawn')[1:]))
         # Serial first-frame calibration: no second worker before the first validated frame.
         warmed = spawned = 0
@@ -336,14 +336,14 @@ class RefusalRecoveryTests(unittest.TestCase):
     def test_reserve_boundary_and_backoff_are_exact(self):
         c = admission(opts(), estimate=0, reserve=FLOOR)
         c.observe_peak(A, 3_000_000_000)
-        self.assertEqual(c.required_bytes(B), 3_300_000_000)     # largest observed demand, both GPUs
-        self.assertEqual(c.launch_floor(A), 3_836_870_912)
-        self.assertTrue(c.can_warm(A, 3_836_870_912))
-        self.assertFalse(c.can_warm(A, 3_836_870_911))
+        self.assertEqual(c.required_bytes(B), 3_000_000_000)     # largest observed demand, both GPUs
+        self.assertEqual(c.launch_floor(A), 3_536_870_912)       # peak + reserve, nothing else
+        self.assertTrue(c.can_warm(A, 3_536_870_912))
+        self.assertFalse(c.can_warm(A, 3_536_870_911))
         c.observe_peak(B, 900_000_000)                          # smaller peak never lowers the demand
-        self.assertEqual(c.required_bytes(B), 3_300_000_000)
+        self.assertEqual(c.required_bytes(B), 3_000_000_000)
         c.observe_peak(B, 4_000_000_000)                        # a later increase raises it
-        self.assertEqual(c.required_bytes(B), 4_400_000_000)
+        self.assertEqual(c.required_bytes(B), 4_000_000_000)
         c.refused(f'{A}#1', now=10., failed_headroom=6_000_000_000)
         self.assertEqual(c.await_release, {A})                  # release not yet verified
         self.assertFalse(c.can_start(A, 12_000_000_000))        # blocked until the PID is gone
