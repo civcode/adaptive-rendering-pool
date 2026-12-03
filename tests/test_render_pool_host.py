@@ -216,3 +216,29 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
                       ['--gpu-recovery-cooldown-seconds', '-1']):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 arguments(self.LAYOUT + extra)
+
+
+class ThroughputSummaryTests(unittest.TestCase):
+    def test_rates_ramp_and_per_device_breakdown(self):
+        from arp.render_pool_host import throughput_summary
+        A, N = '0000:03:00.0', '0000:04:00.0'
+        events = [dict(action='spawn', seconds=1., bdf=A), dict(action='warm', seconds=4., bdf=A),
+                  dict(action='spawn', seconds=6., bdf=N), dict(action='spawn', seconds=8., bdf=A)]
+        completions = [(4., A, 'HIP'), (5., A, 'HIP'), (9., N, 'OPTIX'), (10., A, 'HIP'), (11., N, 'OPTIX')]
+        t = throughput_summary(completions, events, 10.)
+        self.assertEqual((t['validated_frames'], t['fps_render_phase']), (5, .5))
+        self.assertEqual((t['first_launch_seconds'], t['first_frame_seconds'], t['launch_to_first_frame_seconds']),
+                         (1., 4., 3.))
+        self.assertEqual(t['fps_after_first_frame'], round(4 / 7, 4))
+        self.assertEqual(t['backends'], {'HIP': dict(frames=3, fps_render_phase=.3),
+                                         'OPTIX': dict(frames=2, fps_render_phase=.2)})
+        nv = t['devices'][N]
+        self.assertEqual((nv['frames'], nv['first_launch_seconds'], nv['launch_to_first_frame_seconds'],
+                          nv['active_seconds'], nv['fps_active']), (2, 6., 3., 5., .4))
+        self.assertEqual(t['devices'][A]['first_launch_seconds'], 1.)
+
+    def test_no_frames(self):
+        from arp.render_pool_host import throughput_summary
+        t = throughput_summary([], [], 3.)
+        self.assertEqual((t['validated_frames'], t['fps_render_phase'], t['launch_to_first_frame_seconds'],
+                          t['devices']), (0, None, None, {}))

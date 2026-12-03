@@ -1,8 +1,10 @@
 """Simulated supervisor integration for multi-worker HIP layouts (no GPU)."""
 import json
+import os
 from pathlib import Path
 import signal
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -128,6 +130,12 @@ class LayoutLifecycleTests(unittest.TestCase):
             process_probe=process_probe, process_poll=.001)
         self.assertTrue(all(w.process.returncode is not None for w in self.spawned))
         self.assertFalse(ledger.leases)
+        rows = [json.loads(x) for x in (self.session/'completions.jsonl').read_text().splitlines()] \
+            if (self.session/'completions.jsonl').exists() else []
+        t = summary['throughput']
+        self.assertEqual(t['validated_frames'], len(ledger.done))
+        self.assertEqual(t['validated_frames'], len(rows))
+        self.assertEqual(sum(d['frames'] for d in t['devices'].values()), len(ledger.done))
         return ledger, summary
 
     def test_exact_five_workers_and_warm_acknowledgements(self):
@@ -347,6 +355,29 @@ class LayoutLifecycleTests(unittest.TestCase):
         self.assertTrue(exits[0]['requeued'])
         self.assertFalse(ledger.failures)
         self.assertFalse(any(w.process.signals for w in self.spawned))
+
+    def test_second_stop_signal_interrupts_without_waiting_for_grace(self):
+        o = opts('elastic')
+        o.stop_grace = 300.  # without escalation the test would wait minutes
+        sent = []
+
+        def free(bdf):
+            if not sent and len(self.rendered) >= 5:
+                for w in self.spawned:
+                    w.process.ignore_stop = True  # stuck mid-frame
+                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGINT)
+                sent.append(True)
+            return self.free(bdf)
+
+        started = time.monotonic()
+        ledger, s = self.run_layout(o, free)
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertEqual(s['stop'], 'signal %d' % signal.SIGINT)
+        self.assertTrue(any(row[0] == 'URGENT_STOP' for row in self.notes))
+        live = [w for w in self.spawned if w.process.signals]
+        self.assertTrue(live and all(w.process.signals == [signal.SIGINT] for w in live))
+        self.assertLess(len(ledger.done), 120)
 
     def test_brief_telemetry_gap_keeps_running_workers(self):
         gap = {'calls': 0}

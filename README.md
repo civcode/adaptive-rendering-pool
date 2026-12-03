@@ -26,7 +26,7 @@ arp --discover-devices > render-policy.json
 vi render-policy.json
 ```
 
-Use a new policy filename to avoid overwriting an existing configuration. Discovery enumerates vendor-reported PCI identities without loading a scene or spawning workers. All candidates start **disabled**; confirm each intended device has dedicated memory and supports the corresponding Cycles backend, then set its `enabled` field to `true`. A missing vendor tool does not prevent enumeration of the other vendor. Enumeration does not prove render compatibility or available resources; dry-run and native worker checks still apply. The generic shipped policy contains no preselected hardware. You can place your reviewed policy at `~/.config/arp/render_policy.json` (or `$XDG_CONFIG_HOME/arp/render_policy.json`) for subsequent jobs, or pass `--config` explicitly.
+Use a new policy filename to avoid overwriting an existing configuration. Discovery enumerates vendor-reported PCI identities without loading a scene or spawning workers. All candidates start **disabled**; confirm each intended device has dedicated memory and supports the corresponding Cycles backend, then set its `enabled` field to `true`. The per-device `min_free_mib` floor is historically named: it is decimal MB for AMD devices and binary MiB for NVIDIA devices. A missing vendor tool does not prevent enumeration of the other vendor. Enumeration does not prove render compatibility or available resources; dry-run and native worker checks still apply. The generic shipped policy contains no preselected hardware. You can place your reviewed policy at `~/.config/arp/render_policy.json` (or `$XDG_CONFIG_HOME/arp/render_policy.json`) for subsequent jobs, or pass `--config` explicitly.
 
 ## Render
 

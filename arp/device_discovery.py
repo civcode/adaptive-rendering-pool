@@ -58,7 +58,8 @@ def discover_policy(run=subprocess.run):
                     continue
                 devices[bdf] = dict(name=name, bdf=bdf, vendor=vendor, backend=backend,
                                     min_free_mib=512, enabled=False,
-                                    note='Review dedicated memory and Cycles backend support before enabling.')
+                                    note='Review dedicated memory and Cycles backend support before enabling. '
+                                         'min_free_mib is decimal MB for AMD, MiB for NVIDIA.')
         except (OSError, ValueError, TypeError, KeyError, csv.Error, subprocess.SubprocessError) as exc:
             diagnostics.append(f'{vendor} inventory unavailable: {exc}')
     policy['devices'] = [devices[bdf] for bdf in sorted(devices.keys() - ambiguous)]

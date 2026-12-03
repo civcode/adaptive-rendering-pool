@@ -1,4 +1,4 @@
-"""Adaptive CPU grants, frame leases and immutable render artifacts.
+"""Frame leases, input fingerprints, host CPU sampling and render artifact validation.
 
 No bpy or hardware dependency; the supervisor injects observations.
 """
@@ -31,12 +31,6 @@ def fingerprint(scene, settings, assets):
     payload = dict(settings=settings, files=[dict(path=p, sha256=digest(p)) for p in paths])
     payload['id'] = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return payload
-
-
-def capacity_floor(device, estimate_bytes, minimum):
-    """User threshold is separate from the measured scene-size estimate."""
-    return max(device.min_free_mib, minimum,
-               math.ceil(estimate_bytes / (10**6 if device.vendor == 'amd' else 2**20)))
 
 
 class Ledger:
@@ -97,91 +91,6 @@ class Ledger:
                 if self.failures[frame] > self.retries:
                     self.exhausted.add(frame)
         return sorted(remaining)
-
-
-class AdaptiveBudget:
-    """Feedback controller targeting measured CPU utilization, not thread totals.
-
-    Per-worker cap is bounded by Blender's reported property maximum and an
-    optional explicit override, not the sum of all worker thread limits. Actual CPU demand includes external load.
-    Cap changes apply to future frame leases. The CPU renderer may be held idle
-    under pressure. No OS/system configuration changes.
-    """
-    def __init__(self, capacity, target=.90, max_worker_threads=None, headroom=1.5):
-        if capacity < 1 or not 0 < target <= 1:
-            raise ValueError('invalid CPU capacity or target')
-        self.capacity = capacity
-        self.target = target
-        self.maximum = max_worker_threads if max_worker_threads is not None else (2**31 - 1)
-        if self.maximum < 1:
-            raise ValueError('invalid per-worker guard')
-        self.headroom = headroom
-        self.caps = {}
-        self.limits = {}
-        self.reason = 'initial probe; actual load not yet measured'
-
-    def limit(self, key):
-        return min(self.maximum, self.limits.get(key, self.maximum))
-
-    def register_limit(self, key, hard_max):
-        if int(hard_max) < 1:
-            raise ValueError('invalid Blender thread limit')
-        self.limits[key] = int(hard_max)
-        if key in self.caps:
-            self.caps[key] = min(self.caps[key], self.limit(key))
-
-    def initialize(self, keys):
-        keys = sorted(keys)
-        seed = max(1, min(self.maximum, math.ceil(self.capacity / max(1, len(keys)))))
-        # Preserve learned caps on membership changes.
-        self.caps = {k: min(self.limit(k), self.caps.get(k, seed)) for k in keys}
-        return dict(self.caps)
-
-    def update(self, demand, host_busy, host_capacity, gpu_busy=None, peaks=None):
-        keys = list(self.caps)
-        if not keys:
-            return {}
-        if any(k not in demand for k in keys):
-            self.reason = 'insufficient worker observations; keep grants'
-            return dict(self.caps)
-        if any(not math.isfinite(float(demand[k])) or demand[k] < 0 for k in keys):
-            raise ValueError('invalid CPU demand')
-        if not (math.isfinite(host_busy) and 0 <= host_busy <= host_capacity and host_capacity > 0):
-            raise ValueError('invalid host CPU observation')
-        utilization = host_busy / host_capacity
-        external = max(0., host_busy - sum(demand.values()))
-        low, high = self.target - .03, min(1., self.target + .03)
-        caps = dict(self.caps)
-        for k in keys:
-            if k == 'cpu':
-                continue
-            old = max(1, caps[k])
-            peak = max(demand[k], (peaks or {}).get(k, demand[k]))
-            need = max(1, math.ceil(peak + self.headroom))
-            busy = (gpu_busy or {}).get(k)
-            # If host processing saturates the cap while the GPU has headroom,
-            # probe more host concurrency. Avoid taking capacity from inference.
-            if peak >= .8 * old and (busy is None or busy < 90) and (
-                    utilization < high or caps.get('cpu', 0) > 1):
-                need = max(need, old + 2)
-            elif utilization > high and peak < .65 * old:
-                need = min(need, old - 1)
-            caps[k] = min(self.limit(k), max(1, old + max(-2, min(2, need - old))))
-        if 'cpu' in caps:
-            old = caps['cpu']
-            if external >= self.target * host_capacity:
-                caps['cpu'] = 0
-            elif utilization > high:
-                # The CPU-only worker is the elastic load. Let GPU hosts run.
-                caps['cpu'] = max(0, old - max(1, math.ceil((utilization - self.target) * host_capacity)))
-            elif utilization < low:
-                caps['cpu'] = min(self.limit('cpu'), old + max(1, min(4, math.ceil((self.target - utilization) * host_capacity))))
-            elif old == 0 and external < (self.target - .05) * host_capacity:
-                caps['cpu'] = 1
-        self.caps = caps
-        self.reason = 'host %.1f%% / target %.1f%%; external %.2f busy cores' % (
-            100 * utilization, 100 * self.target, external)
-        return dict(caps)
 
 
 class CpuSampler:

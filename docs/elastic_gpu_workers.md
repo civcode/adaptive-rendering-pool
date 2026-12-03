@@ -89,6 +89,16 @@ normal final drain.
 - Session diagnostics: `supervisor.log` lines carry monotonic seconds since the
   session started (stdout is unchanged), and `cpu-samples.jsonl` records every
   0.5 s host CPU sample with per-worker busy cores.
+- The manifest's `throughput` section counts validated frames only:
+  `fps_wall` over `wall_seconds` (supervisor start, after interpreter start-up,
+  to the manifest: input inspection and hashing, the pool, and the post-run
+  re-check), `fps_render_phase` over the pool session, `fps_after_first_frame`,
+  `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
+  counts, rates and first launch/frame times (seconds since the pool started).
+  External end-to-end timing still needs a wrapper timing the `arp` process.
+- Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
+  the cooperative grace; a second signal interrupts owned workers at once
+  (`URGENT_STOP`). Neither ever sends SIGKILL.
 
 ## Job JSON
 

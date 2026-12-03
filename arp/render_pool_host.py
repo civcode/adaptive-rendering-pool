@@ -179,6 +179,7 @@ class Worker:
     stop_stage: int = 0
     reason: str = ''
     completed: int = 0
+    cached_status: dict | None = None
 
     @property
     def assignment(self):
@@ -186,7 +187,13 @@ class Worker:
 
     @property
     def status(self):
-        return read_json(self.directory / 'status.json', {}) or {}
+        """Worker status, read at most once per supervisor loop (see refresh_status)."""
+        if self.cached_status is None:
+            self.cached_status = read_json(self.directory / 'status.json', {}) or {}
+        return self.cached_status
+
+    def refresh_status(self):
+        self.cached_status = None
 
     def request_stop(self, reason):
         if self.stop_at is None:
@@ -341,6 +348,49 @@ def weighted_observation(window, keys):
     return demand, host, peaks
 
 
+def throughput_summary(completions, events, render_seconds):
+    """Throughput of one pool session from validated completions and admission events.
+
+    `completions` holds (seconds, bdf, backend) per validated frame and `events` the
+    admission event rows; times are seconds since the pool started. Rates count only
+    validated frames. Wall-clock figures are added by the caller.
+    """
+    def rate(frames, seconds):
+        return round(frames / seconds, 4) if frames and seconds and seconds > 0 else None
+
+    spawns = {}
+    for row in events:
+        if row.get('action') == 'spawn':
+            spawns.setdefault(row['bdf'], row['seconds'])
+    first_launch = min(spawns.values(), default=None)
+    times = sorted(t for t, _, _ in completions)
+    first_frame = times[0] if times else None
+    devices, backends = {}, {}
+    for t, bdf, backend in completions:
+        d = devices.setdefault(bdf, dict(backend=backend, frames=0, first_frame_seconds=t, last_frame_seconds=t))
+        d['frames'] += 1
+        d['first_frame_seconds'] = min(d['first_frame_seconds'], t)
+        d['last_frame_seconds'] = max(d['last_frame_seconds'], t)
+        backends[backend] = backends.get(backend, 0) + 1
+    for bdf, d in devices.items():
+        launch = spawns.get(bdf)
+        active = d['last_frame_seconds'] - launch if launch is not None else None
+        d.update(first_launch_seconds=launch, active_seconds=active,
+                 fps_render_phase=rate(d['frames'], render_seconds), fps_active=rate(d['frames'], active),
+                 launch_to_first_frame_seconds=(d['first_frame_seconds'] - launch
+                                                if launch is not None else None))
+    return dict(
+        validated_frames=len(completions), render_phase_seconds=render_seconds,
+        fps_render_phase=rate(len(completions), render_seconds),
+        first_launch_seconds=first_launch, first_frame_seconds=first_frame,
+        launch_to_first_frame_seconds=(first_frame - first_launch
+                                       if first_frame is not None and first_launch is not None else None),
+        # Frames after the first one, over the span from first to last validated frame.
+        fps_after_first_frame=rate(len(times) - 1, times[-1] - times[0]) if len(times) > 1 else None,
+        devices=dict(sorted(devices.items())),
+        backends={b: dict(frames=n, fps_render_phase=rate(n, render_seconds)) for b, n in sorted(backends.items())})
+
+
 def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
              probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
              ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
@@ -407,6 +457,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     metrics_path = session/'metrics.jsonl'
     cpu_samples_path = session/'cpu-samples.jsonl'
     completions_path = session/'completions.jsonl'
+    completion_times = []
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
     metrics_context = None
@@ -472,12 +523,16 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         was_warmed = worker.completed > 0
         before = set(ledger.done)
         collect(worker, ledger, identity, opts, note)
-        with completions_path.open('a') as f:
-            for frame in sorted(set(ledger.done)-before):
-                row = ledger.done[frame]
-                f.write(json.dumps(dict(seconds=time.monotonic()-started, frame_id=frame,
-                    bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
-                    threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
+        new = sorted(set(ledger.done)-before)
+        if new:
+            seconds = time.monotonic()-started
+            with completions_path.open('a') as f:
+                for frame in new:
+                    row = ledger.done[frame]
+                    completion_times.append((seconds, row['bdf'], worker.device.backend.upper()))
+                    f.write(json.dumps(dict(seconds=seconds, frame_id=frame,
+                        bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
+                        threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
         if not was_warmed and worker.completed:
             exact_deadline = time.monotonic() + admission.progress_timeout
             event('warm', worker, completed=worker.completed)
@@ -512,14 +567,21 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         devices, busy = probe(scope, opts.min_free, lambda *v: notices.append(v))
         return devices, busy, notices, time.monotonic()
 
+    signals_received = 0
+
     def stop_signal(sig, _):
-        nonlocal stop
+        # First SIGINT/SIGTERM: cooperative drain at frame boundaries. A second
+        # one skips the grace and interrupts owned workers now (still no SIGKILL).
+        nonlocal stop, signals_received
+        signals_received += 1
         stop = stop or 'signal %d' % sig
 
     old_signals = {sig: signal.signal(sig, stop_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         while ledger.pending or ledger.leases:
             now = time.monotonic()
+            for w in workers.values():
+                w.refresh_status()
             # If the process that launched this supervisor disappeared, do not keep rendering as an orphan.
             if ppid_probe() != own_ppid:
                 stop = 'supervisor parent exited (pid %d -> %d); releasing workers' % (own_ppid, ppid_probe())
@@ -801,20 +863,18 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     demand, host, peaks = observation
                     # Host and per-worker CPU demand are diagnostic. Only the
                     # total-host admission gate controls CPU-based launches.
-                    grants = dict.fromkeys(desired, cap)
                     fps = (len(ledger.done)-initial_done)/max(.001, now-started)
                     note('FEEDBACK', dict(cpu_percent=round(100*host/capacity, 1),
                                           cpu_capacity=capacity, admission_threshold_percent=cpu_gate.threshold,
                                           worker_busy_cores=demand,
-                                          whole_gpu_percent=gpu_busy, next_threads=grants,
-                                          completed=len(ledger.done), session_fps=round(fps, 3),
-                                          reason='stable ARP grants'))
+                                          whole_gpu_percent=gpu_busy, threads_per_worker=cap,
+                                          completed=len(ledger.done), session_fps=round(fps, 3)))
                     with telemetry_path.open('a') as telemetry:
                         telemetry.write(json.dumps(dict(seconds=now-started,
                             host_cpu_percent=100*host/capacity, cpu_capacity=capacity,
                             worker_busy_cores=demand,
                             peak_worker_busy_cores=peaks, whole_gpu_percent=gpu_busy,
-                            current_threads=ledger.grants, next_threads=grants,
+                            current_threads=ledger.grants,
                             completed=len(ledger.done),
                             session_fps=fps, free_host_mib=free_host,
                             free_vram={k: dict(value=m['free_mib'], unit=m.get('unit'))
@@ -941,7 +1001,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         if rc is None:
                             bdf = worker.device.bdf
                             free = read_free(bdf)
-                            if ((stop and stop.startswith('Stopped (safety)')) or type(free) is not int
+                            if signals_received > 1 and worker.stop_stage == 0:
+                                note('URGENT_STOP', key, 'second stop signal received')
+                            if ((stop and stop.startswith('Stopped (safety)')) or signals_received > 1
+                                    or type(free) is not int
                                     or free < max(admission.floors[bdf], admission.reserve // 2)):
                                 retire_worker(key, urgent=True)
                                 if type(free) is not int:
@@ -1001,7 +1064,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             if not (stop and stop.startswith('Stopped (safety)')):
                 stop = 'required layout unsatisfied: ' + (stop or 'incomplete frames')
             event('exact-layout-unsatisfied', reason=stop)
-    return dict(stop=stop, elapsed_seconds=time.monotonic()-started,
+    elapsed = time.monotonic()-started
+    return dict(stop=stop, elapsed_seconds=elapsed,
+                throughput=throughput_summary(completion_times, admission_events, elapsed),
                 completed=len(ledger.done), exhausted=sorted(ledger.exhausted),
                 failures=dict(ledger.failures), worker_restarts=dict(restarts),
                 cpu_capacity=capacity, logical_cpus=logical_cpus,
@@ -1075,6 +1140,7 @@ def dry_run(opts, policy, effective, asset_seconds):
 
 
 def main(argv=None):
+    main_started = time.monotonic()
     from arp.arp_cli import arguments
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ['--discover-devices']:
@@ -1164,6 +1230,7 @@ def main(argv=None):
             ledger = Ledger(frames, retries=0)  # Unknown worker failures stop; capacity refusals requeue separately.
             if os.sched_getaffinity(0) != initial_cpus:
                 raise SystemExit('unexpected CPU affinity change before worker launch; inspect launch environment')
+            pool_started = time.monotonic()
             summary = run_pool(opts, policy, scene, identity['id'], ledger, session, lock_fd, note,
                                admission=admission)
             try:
@@ -1180,6 +1247,14 @@ def main(argv=None):
                 if not (summary['stop'] or '').startswith('Stopped (safety)'):
                     summary['stop'] = 'render input changed'
             complete = set(ledger.done) == set(frames) and not summary['stop']
+            # Wall clock from supervisor start (after interpreter start-up) to the manifest:
+            # input inspection and hashing, pool, and the post-run input re-check.
+            wall = time.monotonic() - main_started
+            summary.setdefault('throughput', {}).update(
+                wall_seconds=wall, startup_seconds=pool_started - main_started,
+                finalize_seconds=(wall - (pool_started - main_started) - summary['elapsed_seconds']
+                                  if 'elapsed_seconds' in summary else None),
+                fps_wall=round(len(ledger.done) / wall, 4) if ledger.done and wall > 0 else None)
             manifest = dict(schema='arp-3', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
                             frames_expected=len(frames), complete=complete, asset_inspection_seconds=asset_seconds,
                             **summary)
