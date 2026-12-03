@@ -4,7 +4,7 @@ ARP is a project-independent, resource-adaptive GPU rendering engine for Blender
 
 ## Status
 
-Development snapshot, not yet a hardware-validated standalone release. The rendering engine was extracted from a source revision validated on a mixed HIP/OptiX workstation. [PROVENANCE.json](PROVENANCE.json) records the historical source commit, original hashes, and initial extraction mappings. These mappings describe the extraction commit, not the current refactored files. The original source repository's 298 tests and 48 native frames are historical validation evidence; standalone native verification is still required.
+Development snapshot 0.1.0.dev0, validated natively on one Linux mixed HIP/OptiX workstation (Blender 4.5.17 LTS). At code revision `86d2115f7171248d859fb779e31d527ea16e2ab6`, the Coding Agent reported 159 passing regression tests, an installed-wheel run outside the checkout, 24 independent synthetic frames and 48 reference-scene frames verified with clean worker exits. See [validation](docs/validation.md) and [report 0001](.ai/reports/report-0001.md). This is not a production release or a claim of compatibility with all GPUs. [PROVENANCE.json](PROVENANCE.json) records historical extraction mappings, not hashes of the current refactored files.
 
 ## Install
 
@@ -65,7 +65,7 @@ CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant
 
 ## Validation
 
-From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python3 -m unittest discover -s tests`. Tests use simulated GPU inventories and worker processes rather than the local GPU policy. Run builds and tests locally; no GitHub Actions workflow is included. Native validation of the standalone package on actual HIP and OptiX hardware is a separate step.
+From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python3 -m unittest discover -s tests`. Tests use simulated GPU inventories and worker processes rather than the local GPU policy. Run builds and tests locally; no GitHub Actions workflow is included. Native validation of the installed standalone package on HIP and OptiX was completed in [handoff 0001](.ai/reports/report-0001.md). Other hardware, native OOM recovery, active-workload coexistence and throughput comparisons remain unverified.
 
 ## License
 

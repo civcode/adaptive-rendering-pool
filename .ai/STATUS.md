@@ -1,11 +1,11 @@
-Turn holder: Coding Agent — handoff 0001 open (Tier 2)
+Turn holder: Chat AI — handoff 0001 reviewed and closed (Complete, Tier 2)
 
 # Current status
-- Standalone repository civcode/adaptive-rendering-pool, branch main, workflow v1.5. Independent numbering starts 0001.
-- Frozen historical source ba07634afaef858ef1113ae7d48c312be36fb2a1 (showcase handoff 0026, 298 tests and 48 native frames reported; not standalone evidence).
-- Faithful extraction 1372dc34219537131d8a9bfd1ffd02c205a2d86b, PROVENANCE.json records source mappings.
-- Current host-side known-good development revision 6ae2caeb7f3732d41d894f019df3d86a5a5fc27c; docs/validation.md records 159 tests, wheel build, installed CLI smoke checks; native standalone revision not yet established.
-- Policy v5, manifest arp-3; JSON job schema 1; reviewed disabled-by-default discovery, no inference observer or timeline sidecar fallback, installed package worker/scanner paths, dual pool locks. Default 512 MiB reserve, zero estimate, g6/cap3, 80% CPU gate, 5/3/30s, 4096 MiB RAM, 4 frames/2s target.
-- Handoff 0001: validate local package installation, discovery, asset handling, independent synthetic render, mixed reference render, cleanup and evidence. No tuning or redesign.
-- Next: review report 0001 and native validated commit; then integrate pinned standalone ARP into showcase only after acceptance. Original embedded runtime remains untouched.
-- Open decisions: license and eventual release/platform expansion; not part of this turn.
+- Standalone repository civcode/adaptive-rendering-pool; branch main; workflow v1.5; report 0001 accepted; no open handoff.
+- Native validated code revision 86d2115f7171248d859fb779e31d527ea16e2ab6; report commit c72ebd6eaa8ac098fb3be0c9ef6f53eab2b5b922; installed wheel 0.1.0.dev0 SHA256 7f9421737278259c304825ca38f316426342d05f2767a7fa7a16eda56ef301f3.
+- [Report 0001](reports/report-0001.md): agent reports 159 tests passed, wheel installed outside checkout, live discovery (three dedicated GPUs enabled, integrated disabled), CLI/JSON equivalence, canonical asset inventory, supported/rejected native fixtures, dual-lock isolated tests.
+- Generic 24/24 frames, 640x360/8 samples, HIP 21 / OptiX 3, 14.8s. Frozen reference 48/48 frames, 1280x720/16 samples, HIP03 24 / OptiX04 15 / HIP07 9, peak 2/1/1, 44.3s; all inputs rehashed unchanged, all owned workers exit0 and gone, no reported faults/refusals/requeues/restarts. Timing descriptive only. Raw logs/wheel/images in out/handoff-0001/; Chat AI verified commit lineage, report and source diff (only generic fixture added, no runtime changes), not independent execution or raw hashes.
+- Policy v5, manifest arp-3, job schema 1; reviewed disabled-by-default discovery, installed package paths, dual pool locks; default reserve512MiB, zero estimate, g6/cap3, 80% CPU gate, 5/3/30s, RAM4096MiB, batch4/target2s.
+- Historical source ba07634afaef858ef1113ae7d48c312be36fb2a1 and extraction 1372dc34219537131d8a9bfd1ffd02c205a2d86b recorded in PROVENANCE.json; historical showcase tests not standalone evidence.
+- Next: with Human User direction, integrate pinned standalone ARP into showcase and validate consumer invocation before removing duplicated implementation. Preserve old runtime and both locks until integration accepted.
+- Open decisions: license, release, future profiling/tuning or platform expansion. No throughput superiority, native OOM, interference-free coexistence or general hardware compatibility claim.

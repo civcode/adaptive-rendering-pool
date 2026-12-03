@@ -1,6 +1,6 @@
 # Standalone migration
 
-The initial extraction at `1372dc34219537131d8a9bfd1ffd02c205a2d86b` in this repository records the original frozen source in [PROVENANCE.json](../PROVENANCE.json). The original showcase repository and runtime are preserved. The standalone development tree does not imply a new native render result.
+The initial extraction at `1372dc34219537131d8a9bfd1ffd02c205a2d86b` in this repository records the original frozen source in [PROVENANCE.json](../PROVENANCE.json). The original showcase repository and runtime are preserved. The first standalone native validation was completed at `86d2115f7171248d859fb779e31d527ea16e2ab6`; see [report 0001](../.ai/reports/report-0001.md).
 
 ## Compatibility changes
 
@@ -18,4 +18,4 @@ To reuse a reviewed local version 4 policy, copy it to a new local filename, set
 
 The source commit has historical test and native evidence. Ten obsolete inference-identity/observer tests were retired with that code, while general resource/ownership tests were adapted and new portable discovery, configuration, migration-lock and sidecar-isolation cases added. Benchmark/research tools and unrelated showcase fixtures were not imported. The mixed historical watchdog/search-runner cleanup tests were outside the initial extraction inventory; the optional wrapper is retained, and new native validation must not imply historical tests ran in this repository.
 
-Before replacing the original embedded ARP, validate the installed package on the workstation, including CLI/JSON equivalence, a generic synthetic scene and the frozen reference workload. Keep separate fresh output directories. Do not run both engines concurrently or modify shared source assets. Once standalone validation is accepted, the showcase can invoke a pinned ARP installation as an external renderer.
+Installed-package workstation validation, including CLI/JSON equivalence, independent synthetic scene and frozen reference workload, is complete. The next integration step is to make the showcase invoke a pinned standalone ARP installation as an external renderer and validate that consumer path before deleting embedded code. Keep separate fresh output directories and both migration locks. Do not run both engines concurrently or modify shared source assets.
