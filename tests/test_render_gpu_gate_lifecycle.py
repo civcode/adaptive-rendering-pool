@@ -162,6 +162,20 @@ class GpuGateLifecycleTests(unittest.TestCase):
             self.assertTrue(e['gpu_gate']['allowed'], e)
             self.assertLessEqual(e['gpu_gate']['average_percent'], 90.)
 
+    def test_gate_is_rechecked_after_decision_before_spawn(self):
+        # Simulate a decision made on an earlier permissive sample while the
+        # launch-time observation has since become saturated or unavailable.
+        from arp.render_gpu_gate import GpuUtilizationGate
+        original = GpuUtilizationGate.observation
+
+        def blocked(gate, bdf, now):
+            return {**original(gate, bdf, now), 'allowed': False}
+
+        with patch.object(GpuUtilizationGate, 'allows', return_value=True), \
+             patch.object(GpuUtilizationGate, 'observation', blocked):
+            admission = self.run_pool(options(), {A: 40., B: 40.}, n=150)
+        self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
+
     def test_disabled_gate_adds_workers_on_a_saturated_gpu(self):
         admission = self.run_pool(options(gpu_admission=None), {A: 100., B: 40.}, n=150)
         self.assertEqual(admission['gpu_admission'], dict(enabled=False))

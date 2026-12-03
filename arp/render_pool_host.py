@@ -1045,6 +1045,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     if cpu_gate_blocked:
                         note('CPU_ADMISSION_RESUMED', gate)
                         cpu_gate_blocked = False
+                    # A new GPU sample can arrive after decide() but before launch.
+                    # Recheck the same gate at the actual spawn boundary.
+                    gpu_observation = (gpu_gate.observation(device.bdf, check_time)
+                                       if gpu_gate is not None else None)
+                    if (gpu_observation is not None and not admission.required
+                            and any(w.device.bdf == device.bdf for w in workers.values())
+                            and not gpu_observation['allowed']):
+                        continue
                     last_launch[key] = now
                     try:
                         launch_opts = copy(opts)
@@ -1059,8 +1067,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
                               free_before_launch_bytes=free_before_launch,
                               cpu_gate=gate, cpu_gate_seconds=check_time-started,
-                              gpu_gate=(gpu_gate.observation(device.bdf, check_time)
-                                        if gpu_gate is not None else None),
+                              gpu_gate=gpu_observation,
                               eligible_since_seconds=(decision.eligible_since-started
                                   if decision.eligible_since is not None else None),
                               decision_seconds=decision.decision_time-started)
