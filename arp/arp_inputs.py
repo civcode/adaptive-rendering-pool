@@ -7,10 +7,9 @@ import signal
 import subprocess
 import time
 
-from showcase.render_pool import fingerprint
+from arp.render_pool import fingerprint
 
-ROOT = Path(__file__).resolve().parents[1]
-SCANNER = ROOT/'scripts/scan_arp_dependencies.py'
+SCANNER = Path(__file__).resolve().with_name('scan_arp_dependencies.py')
 BLENDER_READ_ONLY = ('--background', '--factory-startup', '--disable-autoexec')
 PREFIX = 'ARP_DEPENDENCIES_V1 '
 
@@ -128,13 +127,9 @@ class Inputs:
     fixed: tuple
     supplements: tuple
     inventory: dict
-    timeline: Path
-
-    def fixed_paths(self):
-        return (*self.fixed, *((self.timeline,) if os.path.lexists(self.timeline) else ()))
 
     def controls(self):
-        return (self.scene, *self.fixed_paths(), *supplemental_paths(self.supplements, self.out))
+        return (self.scene, *self.fixed, *supplemental_paths(self.supplements, self.out))
 
     def snapshot(self, settings):
         paths = (*self.controls(), *map(Path, self.inventory['paths']))
@@ -157,7 +152,7 @@ def prepare_inputs(blender, scene, out, fixed, supplements, config_digest, expec
     """
     start = time.monotonic()
     inputs = Inputs(scene, out, tuple(fixed), tuple(Path(p).absolute() for p in supplements),
-                    {'paths': []}, scene.with_name('timeline.json'))
+                    {'paths': []})
     # Validate explicit paths before launching even the read-only inspector.
     before = inputs.snapshot({})
     expected = {f['path']: f['sha256'] for f in before['files']}
@@ -169,7 +164,7 @@ def prepare_inputs(blender, scene, out, fixed, supplements, config_digest, expec
         if str(job_path.resolve(strict=True)) != canonical or expected.get(canonical) != digest:
             raise ValueError('ARP job configuration changed after parsing')
     scanned = inspect_scene(blender, scene)
-    inputs = Inputs(scene, out, inputs.fixed, inputs.supplements, scanned, inputs.timeline)
+    inputs = Inputs(scene, out, inputs.fixed, inputs.supplements, scanned)
     checked = inputs.snapshot({})
     now = {f['path']: f['sha256'] for f in checked['files']}
     if ({str(p.resolve(strict=True)) for p in inputs.controls()} != expected.keys()

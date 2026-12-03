@@ -2,8 +2,8 @@ import subprocess
 import unittest
 from types import SimpleNamespace
 
-from showcase.render_nvidia_telemetry import MIB, parse_inventory, parse_compute_processes, snapshot
-from showcase.render_gpu_metrics import sample_nvidia
+from arp.render_nvidia_telemetry import MIB, parse_inventory, parse_compute_processes, snapshot
+from arp.render_gpu_metrics import sample_nvidia
 
 U = 'GPU-cb389444-95ad-af1a-cc1d-32978ef51f63'
 B = '0000:04:00.0'

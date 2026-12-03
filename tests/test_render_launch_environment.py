@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.policy_fixture import POLICY_PATH
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -37,7 +39,7 @@ class LaunchEnvironmentTests(unittest.TestCase):
                        GOMP_CPU_AFFINITY='0', KMP_AFFINITY='compact', KMP_HW_SUBSET='1c')
             result = subprocess.run(
                 [sys.executable, str(ROOT / 'scripts/adaptive-rendering-pool.py'), '--scene', str(scene),
-                 '--frames', '1', '--output-dir', str(out), '--blender', str(blender)],
+                 '--frames', '1', '--output-dir', str(out), '--blender', str(blender), '--config', str(POLICY_PATH)],
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(record.is_file(), result.stderr)
@@ -46,7 +48,7 @@ class LaunchEnvironmentTests(unittest.TestCase):
                                           subset=None, cpus=sorted(os.sched_getaffinity(0)),
                                           args=['--background', '--factory-startup', '--disable-autoexec', str(scene),
                                                 '--python-exit-code', '1', '--python',
-                                                str(ROOT/'scripts/scan_arp_dependencies.py')]))
+                                                str(ROOT/'arp/scan_arp_dependencies.py')]))
             self.assertFalse(out.exists())
 
 

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from showcase.arp_cli import arguments
+from tests.policy_fixture import arguments, POLICY_PATH
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT/'scripts/adaptive-rendering-pool.py'
@@ -99,7 +99,7 @@ class StrictArpCliTests(unittest.TestCase):
         self.reject(BASE + ['--worker-vram-estimate-bytes', '123'])
 
     def test_reserve_default_when_omitted_from_policy_and_job(self):
-        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        policy = json.loads((POLICY_PATH).read_text())
         del policy['arp']['gpu_vram_reserve_bytes']
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)/'policy.json'
@@ -140,7 +140,7 @@ class StrictArpCliTests(unittest.TestCase):
             self.reject(BASE+extra)
 
     def test_empty_device_policy_fails_closed(self):
-        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        policy = json.loads((POLICY_PATH).read_text())
         for dev in policy['devices']:
             dev['enabled'] = False
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,7 +154,7 @@ class StrictArpCliTests(unittest.TestCase):
                           a.feedback_seconds, a.restart_delay, a.stop_grace), (4, 2, .1, 2, 2, 2, 150))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'config.json'
-            policy = json.loads((ROOT/'config/render_policy.json').read_text())
+            policy = json.loads((POLICY_PATH).read_text())
             policy['scheduling'].update(max_frames_per_batch=5, slot_relaunch_delay_seconds=1.5,
                                         supervisor_poll_interval_seconds=.2, device_poll_interval_seconds=1)
             policy['render'].update(samples=8, denoise='on')
@@ -168,8 +168,8 @@ class StrictArpCliTests(unittest.TestCase):
         self.assertEqual(a.admission.floors[BDFS[2]], 768*10**6)
 
     def test_rejects_bad_config_types_ranges_and_obsolete_keys(self):
-        base_policy = (ROOT/'config/render_policy.json').read_text()
-        bad = (((), 'thread_budget', {}), ((), 'policy_version', 4.0),
+        base_policy = (POLICY_PATH).read_text()
+        bad = (((), 'thread_budget', {}), ((), 'policy_version', 5.0),
                (('arp',), 'cpu_target', 90), (('arp',), 'gpu_vram_reserve_bytes', 511000000),
                (('arp',), 'cpu_admission_threshold_percent', True), (('arp',), 'gpu_recovery_cooldown_seconds', 301),
                (('render',), 'samples', 0), (('render',), 'min_free_mib', 1024),
@@ -209,16 +209,16 @@ class StrictArpCliTests(unittest.TestCase):
                 self.reject(BASE + extra)
 
     def test_dry_run_no_candidate_and_missing_asset_precedes_probe(self):
-        from showcase.render_pool_host import main
+        from arp.render_pool_host import main
         with tempfile.TemporaryDirectory() as tmp:
             scene = Path(tmp)/'scene.blend'
             scene.touch()
             out = Path(tmp)/'out'
-            argv = BASE + ['--scene', str(scene), '--output-dir', str(out), '--blender', sys.executable, '--dry-run']
+            argv = BASE + ['--scene', str(scene), '--output-dir', str(out), '--blender', sys.executable, '--config', str(POLICY_PATH), '--dry-run']
             inventory = dict(scene=str(scene), paths=[], libraries=[], blender='4.5.17 LTS', build_hash='probe')
-            with patch('showcase.arp_inputs.inspect_scene', return_value=inventory) as scanner, \
-                    patch('showcase.render_pool_host.probe_devices', return_value=({}, {})) as probe, \
-                    patch('showcase.render_pool_host.query_inventory', return_value={}), \
+            with patch('arp.arp_inputs.inspect_scene', return_value=inventory) as scanner, \
+                    patch('arp.render_pool_host.probe_devices', return_value=({}, {})) as probe, \
+                    patch('arp.render_pool_host.query_inventory', return_value={}), \
                     contextlib.redirect_stdout(io.StringIO()) as stdout:
                 with self.assertRaisesRegex(SystemExit, 'missing or invalid input'):
                     main(argv + ['--asset', str(scene.with_name('missing'))])
@@ -233,7 +233,7 @@ class StrictArpCliTests(unittest.TestCase):
             self.assertFalse(out.exists())
 
     def test_job_mutation_and_output_overlap_precede_inspection(self):
-        from showcase.arp_inputs import prepare_inputs
+        from arp.arp_inputs import prepare_inputs
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -243,7 +243,7 @@ class StrictArpCliTests(unittest.TestCase):
             digest = hashlib.sha256(policy.read_bytes()).hexdigest()
             expected = (job, str(job.resolve()), hashlib.sha256(job.read_bytes()).hexdigest())
             job.write_text('changed')
-            with patch('showcase.arp_inputs.inspect_scene') as scanner:
+            with patch('arp.arp_inputs.inspect_scene') as scanner:
                 with self.assertRaisesRegex(ValueError, 'job configuration changed'):
                     prepare_inputs(sys.executable, scene, root/'out', (policy, job), [], digest, expected)
                 scanner.assert_not_called()
@@ -263,8 +263,8 @@ class StrictArpCliTests(unittest.TestCase):
                 self.assertIn(item, result.stdout)
             self.assertNotIn('--assets-complete', result.stdout)
         self.assertEqual(*outputs)
-        examples = [shlex.split(line)[2:] for line in outputs[0].splitlines()
-                    if line.strip().startswith('python3 scripts/adaptive-rendering-pool.py ')]
+        examples = [shlex.split(line)[1:] for line in outputs[0].splitlines()
+                    if line.strip().startswith('arp ')]
         self.assertEqual(len(examples), 6)
         for example in examples:
             self.assertTrue(arguments(example)[0].frame_ids)

@@ -3,7 +3,7 @@ import json
 import math
 import re
 import subprocess
-from showcase.render_scheduler import normalize_bdf
+from arp.render_scheduler import normalize_bdf
 
 # Only device-specific OOM indications, not arbitrary RuntimeErrors,
 # host allocation failures, generic 'render not finished', or driver resets.

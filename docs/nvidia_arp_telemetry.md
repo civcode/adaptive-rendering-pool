@@ -1,6 +1,6 @@
 # OptiX in the Adaptive Rendering Pool
 
-Standalone ARP uses HIP and OptiX workers in one pool. It considers enabled, supported discrete BDFs; both ordinary and exact constraints can select either vendor or both. Strata observation is diagnostic only. `OPTIX` is the tested Cycles backend on NVIDIA, not the separate Cycles CUDA backend. The desktop iGPU is disabled by policy.
+Standalone ARP uses HIP and OptiX workers in one pool. It considers enabled, supported discrete BDFs; both ordinary and exact constraints can select either vendor or both. `OPTIX` is the tested Cycles backend on NVIDIA, not the separate Cycles CUDA backend. Enable only reviewed supported discrete devices; discovery leaves candidates disabled.
 
 ## Identity, measurement and calibration
 

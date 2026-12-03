@@ -1,45 +1,71 @@
 # Adaptive Rendering Pool (ARP)
 
-ARP is a resource-adaptive GPU rendering engine for Blender Cycles on Linux. It schedules complete frames across AMD HIP and NVIDIA OptiX devices, learns worker VRAM demand, admits workers using live resource measurements, and validates completed outputs.
+ARP is a project-independent, resource-adaptive GPU rendering engine for Blender Cycles on Linux. It distributes complete frames across AMD HIP and NVIDIA OptiX devices, learns worker VRAM demand, admits workers using live CPU and GPU resource measurements, and validates every completed frame.
 
-## Status: extracted reference implementation
+## Status
 
-This is the initial extraction from the validated Visual Odometry Showcase ARP implementation, not yet a portable standalone release. The original source structure and rendering behavior are intentionally retained. The source revision `ba07634afaef858ef1113ae7d48c312be36fb2a1` was validated on the original workstation: 298 tests passed in the full source repository; 48/48 native frames completed across two HIP GPUs and one OptiX GPU. Those results are not an execution of this repository's extracted test subset.
+Development snapshot, not yet a hardware-validated standalone release. The rendering engine was extracted from a source revision validated on a mixed HIP/OptiX workstation. [PROVENANCE.json](PROVENANCE.json) records the historical source commit, original hashes, and initial extraction mappings. These mappings describe the extraction commit, not the current refactored files. The original source repository's 298 tests and 48 native frames are historical validation evidence; standalone native verification is still required.
 
-See [source provenance](PROVENANCE.json) for the frozen source commit, tree, original file SHA256 values and Git blob mappings. All selected Python modules, scripts, tests and technical documents match their source blobs. The historical example hardware policy has personal absolute paths replaced by placeholders. Some imported documents reference the private source repository's historical tools and reports, which are intentionally not included here.
+## Install
 
-## Requirements
+Linux, Python 3.11+, Pillow, Blender 4.5 LTS, and supported GPU drivers/vendor telemetry tools (`amd-smi` and/or `nvidia-smi`) are required. ARP does not install or modify drivers, alter system configuration or reserve CPU cores. For isolation, use a virtual environment:
 
-- Linux with procfs/sysfs, supported GPU drivers and vendor telemetry tools (including `nvidia-smi` for NVIDIA).
-- Blender 4.5 LTS (validated upstream with 4.5.17), Cycles with supported HIP/OptiX devices.
-- Host Python 3 (validated upstream with 3.12.3) and Pillow for PNG validation.
-
-**Before rendering:** review `config/render_policy.json`. Its PCI addresses and enabled/disabled devices are a historical example, not automatic GPU discovery. Select a local policy appropriate to your actual devices. Optional inference-observation paths are placeholders. Do not start a second pool concurrently with the original showcase pool; the inherited lock is intentionally preserved for mutual exclusion. All existing safety guards remain in effect.
-
-From the repository root, inspect the interface:
-
-```bash
-python3 scripts/adaptive-rendering-pool.py --help
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+arp --help
 ```
 
-With a locally reviewed policy and supported Blender scene:
+The `arp` console script and `python -m arp` are equivalent. The source-tree wrapper `python3 scripts/adaptive-rendering-pool.py` remains available.
 
-```bash
-python3 scripts/adaptive-rendering-pool.py \
-  --config config/render_policy.json \
+## First run: discover and review local devices
+
+```sh
+arp --discover-devices > render-policy.json
+vi render-policy.json
+```
+
+Use a new policy filename to avoid overwriting an existing configuration. Discovery enumerates vendor-reported PCI identities without loading a scene or spawning workers. All candidates start **disabled**; confirm each intended device has dedicated memory and supports the corresponding Cycles backend, then set its `enabled` field to `true`. A missing vendor tool does not prevent enumeration of the other vendor. Enumeration does not prove render compatibility or available resources; dry-run and native worker checks still apply. The generic shipped policy contains no preselected hardware. You can place your reviewed policy at `~/.config/arp/render_policy.json` (or `$XDG_CONFIG_HOME/arp/render_policy.json`) for subsequent jobs, or pass `--config` explicitly.
+
+## Render
+
+With a trusted supported `.blend` scene, a fresh output directory and a reviewed device policy:
+
+```sh
+arp --config render-policy.json \
   --scene scene.blend --output-dir out/render --frames 1-240 --dry-run
 ```
 
-Omit `--dry-run` only after reviewing the dependency inventory and GPU candidates. Alternatively, supply a JSON job file with `--job-config`. New jobs require a fresh output directory. Default VRAM reserve is 512 MiB, worker estimate is learned (zero hint), and the host RAM minimum is 4096 MiB.
+Review the reported dependency inventory and GPU candidates. Remove `--dry-run` to render. Jobs are not resumed, and no CPU rendering or fallback is used. Alternatively, prepare a JSON job file (paths relative to that file):
 
-## Technical documentation
+```json
+{
+  "schema_version": 1,
+  "scene": "scene.blend",
+  "output_dir": "out/render",
+  "frames": "1-240",
+  "samples": 16
+}
+```
+
+```sh
+arp --config render-policy.json --job-config render-job.json
+```
+
+CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant is 6 CPU threads, ceiling 3 workers per device, reserve 512 MiB, RAM floor 4096 MiB, and output FPS metadata 30. A zero VRAM estimate enables learned demand. All existing resource guards are retained.
+
+## Documentation
 
 - [Worker admission and configuration](docs/elastic_gpu_workers.md)
+- [GPU discovery, preflight and safety](docs/gpu_rendering.md)
 - [Supported Blender dependencies](docs/arp_assets.md)
 - [NVIDIA identity and recovery](docs/nvidia_arp_telemetry.md)
-- [GPU preflight and historical context](docs/gpu_rendering.md)
+- [Migration from the extracted baseline](docs/migration.md)
 
-The selected regression tests are under `tests/`. Run them locally with `python3 -m unittest discover -s tests`. No GitHub Actions workflow is included. Standalone test execution and native validation are pending.
+## Validation
+
+From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python3 -m unittest discover -s tests`. Tests use simulated GPU inventories and worker processes rather than the local GPU policy. Run builds and tests locally; no GitHub Actions workflow is included. Native validation of the standalone package on actual HIP and OptiX hardware is a separate step.
 
 ## License
 

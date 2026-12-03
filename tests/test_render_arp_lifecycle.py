@@ -1,13 +1,13 @@
 """ARP lifecycle validation: worker-side capacity protocol, calibration, recovery, fail-closed paths.
 
 Simulated supervisor/worker integration only (tests/arp_sim.py). Nothing here touches a GPU,
-Blender, or live inference memory; the worker protocol is reproduced from scripts/render_worker.py.
+Blender, or live inference memory; the worker protocol is reproduced from arp/render_worker.py.
 """
 import unittest
 
-from showcase.render_capacity import capacity_refusal, is_hip_oom
-from showcase.render_elastic import WorkerAdmission
-from showcase import render_scheduler as rs
+from arp.render_capacity import capacity_refusal, is_hip_oom
+from arp.render_elastic import WorkerAdmission
+from arp import render_scheduler as rs
 
 try:                                    # works for `unittest discover -s tests` and for `tests.` imports
     from tests.arp_sim import A, B, AUTO, FLOOR, Harness, Sampler, Safety, admission, opts, DEVICES
@@ -172,6 +172,8 @@ class RefusalRecoveryTests(unittest.TestCase):
         blocked = {'value': True}
 
         def probe():
+            if len(self.h.spawned) >= 4:
+                blocked['value'] = False      # release becomes verifiable
             snapshot = self.h.processes()
             if blocked['value']:
                 # Simulate the refused PID still appearing in a vendor process sample.
@@ -184,12 +186,7 @@ class RefusalRecoveryTests(unittest.TestCase):
             grown = 4_000_000_000 if bdf == B and not blocked['value'] else 0
             return 18_000_000_000 + grown - self.h.resident_bytes(bdf)
 
-        def detect(_):
-            if len(self.h.spawned) >= 4:
-                blocked['value'] = False      # release becomes verifiable
-            return self.h.engine()
-
-        ledger, s = self.h.run(o, free, n=120, process_probe=probe, detect=detect)
+        ledger, s = self.h.run(o, free, n=120, process_probe=probe)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 120)
         # B: healthy worker, refused attempt, then a re-admitted worker in the freed slot.
@@ -239,42 +236,16 @@ class RefusalRecoveryTests(unittest.TestCase):
         self.assertEqual(len({f for _, f in self.h.rendered}), len(self.h.rendered))
         self.assertFalse(ledger.failures)
 
-    def test_strata_engine_identity_change_does_not_stop_arp(self):
-        def detect(_):
-            return self.h.engine(900, 902) if len(self.h.spawned) >= 2 else self.h.engine(900, 901)
-        ledger, s = self.h.run(opts(), self.base_free(), n=120, detect=detect)
-        self.assertIsNone(s['stop'])
-        self.assertEqual(len(ledger.done), 120)
-        self.assertGreaterEqual(len(self.h.spawned), 2)
-
-    def test_absent_strata_arp_is_hip_only(self):
+    def test_unconfigured_gpu_cannot_join_hip_layout(self):
         optix = rs.Device('mock NVIDIA', '0000:04:00.0', 'OPTIX', 'nvidia', 512)
-        def probe(policy, state, *args):
+        def probe(policy, *args):
             self.assertEqual({d['bdf'] for d in policy['devices']}, {A, B})
-            self.assertEqual(state.state, rs.UNKNOWN)
             return dict(DEVICES, **{optix.bdf: (optix, {'free_mib': 30000})}), {}
         ledger, s = self.h.run(opts(threads=6), self.base_free(), n=120,
-                               detect=lambda _: rs.Detection(rs.ABSENT), device_probe=probe)
+                               device_probe=probe)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 120)
-        self.assertEqual({r['state'] for r in s['strata_history']}, {rs.ABSENT})
         self.assertEqual({w.device.bdf for w in self.h.spawned}, {A, B})
-
-    def test_strata_state_transition_does_not_stop_arp(self):
-        def detect(_):
-            return rs.Detection(rs.UNKNOWN) if self.h.spawned else rs.Detection(rs.ABSENT)
-        ledger, s = self.h.run(opts(), self.base_free(), n=120, detect=detect)
-        self.assertIsNone(s['stop'])
-        self.assertEqual(len(ledger.done), 120)
-        self.assertEqual({r['state'] for r in s['strata_history']}, {rs.ABSENT, rs.UNKNOWN})
-
-    def test_unavailable_strata_observer_does_not_stop_arp(self):
-        def detect(_):
-            raise RuntimeError('optional observer unavailable')
-        ledger, s = self.h.run(opts(), self.base_free(), n=120, detect=detect)
-        self.assertIsNone(s['stop'])
-        self.assertEqual(len(ledger.done), 120)
-        self.assertEqual({r['state'] for r in s['strata_history']}, {rs.UNKNOWN})
 
     def test_host_ram_guard_prevents_hip_launch(self):
         o = opts()
@@ -311,6 +282,8 @@ class RefusalRecoveryTests(unittest.TestCase):
         state = {'peak_b': 1_200_000_000}
 
         def probe():
+            if state['peak_b'] == 1_200_000_000 and len(self.h.spawned) >= 3:
+                state['peak_b'] = 5_000_000_000      # later measured workload demand
             snapshot = {}
             for bdf in (A, B):
                 peak = state['peak_b'] if bdf == B else 3_000_000_000
@@ -319,13 +292,7 @@ class RefusalRecoveryTests(unittest.TestCase):
                                  and w.process.frames}
             return snapshot
 
-        def grow(_):
-            if state['peak_b'] == 1_200_000_000 and len(self.h.spawned) >= 3:
-                state['peak_b'] = 5_000_000_000      # a later sample shows a bigger workload demand
-            return self.h.engine()
-
-        ledger, s = self.h.run(o, self.base_free(base=24_000_000_000), n=60, process_probe=probe,
-                               detect=grow)
+        ledger, s = self.h.run(o, self.base_free(base=24_000_000_000), n=60, process_probe=probe)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 60)
         learned = s['worker_admission']['observed_worker_peak_bytes']

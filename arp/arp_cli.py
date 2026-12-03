@@ -4,28 +4,37 @@ from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path(__file__).resolve().parent
 
-EXAMPLES = """examples (run from repository root):
+
+def default_policy_path():
+    xdg = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
+    if not xdg.is_absolute():
+        xdg = Path.home()/'.config'
+    local = xdg/'arp/render_policy.json'
+    return local if local.is_file() else PACKAGE/'default_policy.json'
+
+EXAMPLES = """examples (after reviewing a local device policy):
   # Automatic GPU-only ARP with native dependency discovery:
-  python3 scripts/adaptive-rendering-pool.py --scene scene.blend --output-dir out/shared/render --frames 1-240
+  arp --scene scene.blend --output-dir out/render --frames 1-240
 
   # Inspect effective settings and current candidates without rendering:
-  python3 scripts/adaptive-rendering-pool.py --scene scene.blend --output-dir out/shared/check --frames 1-240 --dry-run
+  arp --scene scene.blend --output-dir out/check --frames 1-240 --dry-run
 
   # Four threads per worker:
-  python3 scripts/adaptive-rendering-pool.py --scene scene.blend --output-dir out/shared/render4 --frames 1-240 --threads-per-worker 4
+  arp --scene scene.blend --output-dir out/render4 --frames 1-240 --threads-per-worker 4
 
   # NVIDIA only, at most two workers, explicit asset directory:
-  python3 scripts/adaptive-rendering-pool.py --scene scene.blend --output-dir out/shared/optix --frames 1-48 --asset textures --gpu-worker-limits 0000:04:00.0=2
+  arp --scene scene.blend --output-dir out/optix --frames 1-48 --asset textures --gpu-worker-limits 0000:04:00.0=2
 
   # Remove the numerical per-GPU ceiling (all safety gates still apply):
-  python3 scripts/adaptive-rendering-pool.py --scene scene.blend --output-dir out/shared/uncapped --frames 1-240 --max-workers-per-gpu uncapped
+  arp --scene scene.blend --output-dir out/uncapped --frames 1-240 --max-workers-per-gpu uncapped
 
   # Require one warmed worker per GPU before normal dispatch:
-  python3 scripts/adaptive-rendering-pool.py --blender /opt/blender/current/blender --scene scene.blend --output-dir out/shared/exact --frames 1-48 --gpu-worker-counts 0000:03:00.0=1,0000:04:00.0=1,0000:07:00.0=1
+  arp --blender /path/to/blender --scene scene.blend --output-dir out/exact --frames 1-48 --gpu-worker-counts 0000:03:00.0=1,0000:04:00.0=1,0000:07:00.0=1
 
 Device limits are ceilings; exact counts require all slots to warm and fail
 incomplete if they cannot safely be achieved or maintained before normal drain.
@@ -69,11 +78,12 @@ class SingleConstraint(argparse.Action):
 
 def build_parser():
     p = argparse.ArgumentParser(
-        prog='adaptive-rendering-pool.py',
+        prog='arp',
         description='GPU-only adaptive rendering on supported HIP and OptiX devices. '
                     'No silent fallback to CPU or another scheduler.',
         epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False)
+    p.add_argument('--discover-devices', action='store_true', help='emit a candidate policy to stdout; all devices disabled pending review (use alone)')
     job = p.add_argument_group('job inputs (required after merging CLI and job JSON)')
     job.add_argument('--job-config', help='JSON job configuration; explicit CLI options override job values')
     job.add_argument('--scene', help='input Blender .blend file (read-only)')
@@ -82,15 +92,15 @@ def build_parser():
     render = p.add_argument_group('render settings')
     render.add_argument('--asset', action='append',
                         help='supplement discovered dependencies with a file or directory; repeatable')
-    render.add_argument('--config', dest='policy', default=str(ROOT/'config/render_policy.json'),
-                        help='ARP configuration JSON (default: config/render_policy.json)')
+    render.add_argument('--config', dest='policy', default=str(default_policy_path()),
+                        help='ARP policy JSON (default: per-user config or packaged empty template)')
     render.add_argument('--blender', help='Blender executable (default: blender on PATH)')
     render.add_argument('--width', type=int, help='output width in pixels (config default 1280)')
     render.add_argument('--height', type=int, help='output height in pixels (config default 720)')
     render.add_argument('--samples', type=int, help='Cycles samples (config default 2)')
     render.add_argument('--denoise', choices=['scene', 'on', 'off'], help='denoising setting (config default scene)')
     render.add_argument('--output-fps', dest='fps', type=finite_float,
-                        help='frame rate metadata, not rendering speed (default: timeline or 30)')
+                        help='frame rate metadata, not rendering speed (default: 30)')
     pool = p.add_argument_group('device and worker constraints')
     layout = pool.add_mutually_exclusive_group()
     layout.add_argument('--max-workers-per-gpu', metavar='N|uncapped', action=SingleConstraint,
@@ -189,7 +199,7 @@ def job_arguments(path, parser):
         tokens.append(flag + '=' + str(value))
     job = parser.parse_args(tokens)
     # Validate syntax even when a higher-priority CLI constraint replaces it.
-    from showcase.render_elastic import parse_layout
+    from arp.render_elastic import parse_layout
     for name in ('gpu_worker_limits', 'gpu_worker_counts'):
         value = getattr(job, name)
         if value is not None:
@@ -208,6 +218,8 @@ def job_arguments(path, parser):
 def arguments(argv=None):
     p = build_parser()
     a = p.parse_args(argv)
+    if a.discover_devices:
+        p.error('--discover-devices must be used alone')
     try:
         if a.job_config is not None:
             path = Path(a.job_config).absolute()
@@ -217,7 +229,7 @@ def arguments(argv=None):
             # A CLI constraint replaces the job's entire mutually exclusive group.
             cli_layout = any(getattr(a, key) is not None for key in LAYOUT_DESTS)
             for key, value in vars(job).items():
-                if key in ('policy', 'dry_run', 'job_config') or (cli_layout and key in LAYOUT_DESTS):
+                if key in ('policy', 'dry_run', 'job_config', 'discover_devices') or (cli_layout and key in LAYOUT_DESTS):
                     continue
                 if getattr(a, key) is None:
                     setattr(a, key, value)
@@ -252,9 +264,9 @@ def positive_ceiling(value, label):
 
 
 def resolve(a):
-    from showcase.render_elastic import BDF_PATTERN, parse_layout
-    from showcase.render_scheduler import Device, parse_frames
-    from showcase.render_pool_host import arp_device, configured_admission
+    from arp.render_elastic import BDF_PATTERN, parse_layout
+    from arp.render_scheduler import Device, parse_frames
+    from arp.render_pool_host import arp_device, configured_admission
 
     config_bytes = Path(a.policy).read_bytes()
     a.config_digest = hashlib.sha256(config_bytes).hexdigest()
@@ -263,10 +275,10 @@ def resolve(a):
             or any(not isinstance(d, dict) for d in policy['devices'])
             or any(not isinstance(policy.get(k, {}), dict) for k in ('arp', 'render', 'scheduling'))):
         raise ValueError('invalid ARP config: expected a device list and settings objects')
-    version = policy.get('policy_version', 4)
-    if type(version) is not int or version != 4:
-        raise ValueError('unsupported ARP configuration version; use current config/render_policy.json as a template')
-    check_keys(policy, {'policy_version', 'note', 'devices', 'strata_identity', 'arp', 'render', 'scheduling'}, 'top-level')
+    version = policy.get('policy_version', 5)
+    if type(version) is not int or version != 5:
+        raise ValueError('unsupported ARP configuration version; use arp --discover-devices to create a version 5 policy')
+    check_keys(policy, {'policy_version', 'note', 'devices', 'arp', 'render', 'scheduling'}, 'top-level')
     arp, render, scheduling = (policy.get(k, {}) for k in ('arp', 'render', 'scheduling'))
     check_keys(render, {'width', 'height', 'samples', 'denoise'}, 'render')
     check_keys(arp, {'threads_per_worker', 'max_workers_per_gpu', 'cpu_admission_threshold_percent', 'note',
@@ -299,7 +311,7 @@ def resolve(a):
                    positive_ceiling(a.max_workers_per_gpu, 'max-workers-per-gpu'))
         devices = sorted(d.bdf for d in map(Device.from_config, policy['devices']) if arp_device(d))
         if not devices:
-            raise ValueError('ARP requires at least one configured enabled HIP or OptiX device')
+            raise ValueError('ARP requires at least one configured enabled HIP or OptiX device; run arp --discover-devices and review the policy')
         internal_layout = ','.join(b + '=' + ceiling for b in devices)
     else:
         entries = []

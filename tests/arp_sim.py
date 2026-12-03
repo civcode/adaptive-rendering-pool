@@ -1,6 +1,6 @@
 """Shared simulated ARP supervisor/worker harness for local lifecycle tests (no GPU, no bpy).
 
-The simulated worker mirrors scripts/render_worker.py's observable protocol:
+The simulated worker mirrors arp/render_worker.py's observable protocol:
   * it publishes no status until its own launch capacity checks pass;
   * it publishes capacity-refusal.json with the token it was acting on
     (0 for launch preflight, the lease token for batch/render refusals);
@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from showcase import render_scheduler as rs
-from showcase.render_elastic import WorkerAdmission
-from showcase.render_pool import Ledger, atomic_json, digest
-from showcase.render_pool_host import Worker, run_pool, configured_admission
+from arp import render_scheduler as rs
+from arp.render_elastic import WorkerAdmission
+from arp.render_pool import Ledger, atomic_json, digest
+from arp.render_pool_host import Worker, run_pool, configured_admission
 
 A, B, N = '0000:03:00.0', '0000:07:00.0', '0000:04:00.0'
 AUTO = {A: None, B: None}
@@ -200,21 +200,16 @@ class Harness:
                         if w.device.bdf == bdf and w.process.returncode is None and w.process.frames}
         return out
 
-    def engine(self, *pids):
-        return rs.Detection(rs.PRESENT, [rs.ProcessInfo(pid=p, exe='/usr/bin/strata-engine',
-                                                        argv=('/usr/bin/strata-engine', '--engine', 'strata'))
-                                         for p in (pids or (900, 901))])
-
-    def run(self, o, free, n=120, process_probe=None, detect=None, policy=None, memory=None, up=0.,
+    def run(self, o, free, n=120, process_probe=None, policy=None, memory=None, up=0.,
             cooldown=0., down=3., admission_obj=None, device_probe=None, sampler=None, safety=None,
             **extra):
         ledger = Ledger(range(1, n+1))
         c = admission_obj or admission(o, up=up, down=down, cooldown=cooldown)
         probe = process_probe if process_probe is not None else self.processes
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             summary = run_pool(o, policy or POLICY, self.root/'scene.blend', self.identity, ledger,
                                self.session, 0, lambda *v: self.notes.append(v),
-                               detect or (lambda _: self.engine()), probe=device_probe or (lambda *args: (DEVICES, {})),
+                               probe=device_probe or (lambda *args: (DEVICES, {})),
                                launch=self.launch, sampler=sampler or Sampler(), safety=safety or Safety(),
                                memory=memory or (lambda: 65536), vram_probe=free,
                                process_probe=probe, process_poll=.001, **extra)

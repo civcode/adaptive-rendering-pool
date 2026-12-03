@@ -8,8 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from showcase.arp_inputs import PREFIX, scanner_output
-from showcase.render_pool_host import main
+from arp.arp_inputs import PREFIX, scanner_output
+from arp.render_pool_host import main
+from tests.policy_fixture import POLICY_PATH
 
 
 class AssetDiscoveryTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.texture.write_bytes(b'original texture')
         self.output = self.root/'render'
         self.argv = ['--scene', str(self.scene), '--output-dir', str(self.output), '--frames', '1',
-                     '--blender', sys.executable]
+                     '--blender', sys.executable, '--config', str(POLICY_PATH)]
         self.inventory = dict(scene=str(self.scene), paths=[str(self.texture)], libraries=[],
                               build_hash='probe', blender='4.5.17 LTS')
 
@@ -40,9 +41,9 @@ class AssetDiscoveryTests(unittest.TestCase):
                 scanner_output(malformed, self.scene)
 
     def test_scanner_failure_never_creates_output_or_runs_pool(self):
-        with patch('showcase.arp_inputs.inspect_scene', side_effect=ValueError('scanner failed')), \
-                patch('showcase.render_pool_host.run_pool') as run, \
-                patch('showcase.render_pool_host.probe_devices') as probe:
+        with patch('arp.arp_inputs.inspect_scene', side_effect=ValueError('scanner failed')), \
+                patch('arp.render_pool_host.run_pool') as run, \
+                patch('arp.render_pool_host.probe_devices') as probe:
             with self.assertRaisesRegex(SystemExit, 'scanner failed'):
                 main(self.argv)
             run.assert_not_called()
@@ -53,8 +54,8 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.output.mkdir()
         texture = self.output/'texture.png'
         texture.write_bytes(b'leave intact')
-        with patch('showcase.arp_inputs.inspect_scene', return_value=dict(self.inventory, paths=[str(texture)])), \
-                patch('showcase.render_pool_host.run_pool') as run:
+        with patch('arp.arp_inputs.inspect_scene', return_value=dict(self.inventory, paths=[str(texture)])), \
+                patch('arp.render_pool_host.run_pool') as run:
             with self.assertRaisesRegex(SystemExit, 'output must not contain source inputs'):
                 main(self.argv)
             run.assert_not_called()
@@ -65,7 +66,7 @@ class AssetDiscoveryTests(unittest.TestCase):
         def mutate(*_):
             self.scene.write_bytes(b'changed during inspection')
             return self.inventory
-        with patch('showcase.arp_inputs.inspect_scene', side_effect=mutate), patch('showcase.render_pool_host.run_pool') as run:
+        with patch('arp.arp_inputs.inspect_scene', side_effect=mutate), patch('arp.render_pool_host.run_pool') as run:
             with self.assertRaisesRegex(SystemExit, 'input changed during Blender dependency inspection'):
                 main(self.argv)
             run.assert_not_called()
@@ -73,8 +74,8 @@ class AssetDiscoveryTests(unittest.TestCase):
 
     def test_linked_path_change_between_inspections_is_refused(self):
         linked = dict(self.inventory, libraries=[str(self.texture)])
-        with patch('showcase.arp_inputs.inspect_scene', side_effect=[linked, self.inventory]), \
-                patch('showcase.render_pool_host.run_pool') as run:
+        with patch('arp.arp_inputs.inspect_scene', side_effect=[linked, self.inventory]), \
+                patch('arp.render_pool_host.run_pool') as run:
             with self.assertRaisesRegex(SystemExit, 'linked-library dependencies changed'):
                 main(self.argv)
             run.assert_not_called()
@@ -90,9 +91,10 @@ class AssetDiscoveryTests(unittest.TestCase):
         def fake_run(*args, **kwargs):
             (directory/'new.txt').write_text('input membership changed')
             return dict(stop=None)
-        with patch('showcase.arp_inputs.inspect_scene', return_value=self.inventory), \
-                patch('showcase.render_pool_host.run_pool', side_effect=fake_run) as run, \
-                patch('showcase.render_pool_host.LOCK_PATH', self.root/'lock'), redirect_stdout(io.StringIO()):
+        with patch('arp.arp_inputs.inspect_scene', return_value=self.inventory), \
+                patch('arp.render_pool_host.run_pool', side_effect=fake_run) as run, \
+                patch('arp.render_pool_host.LOCK_PATH', self.root/'lock'), \
+                patch('arp.render_pool_host.LEGACY_LOCK_PATH', self.root/'legacy-lock'), redirect_stdout(io.StringIO()):
             self.assertEqual(main(self.argv+['--asset', str(directory)]), 1)
             run.assert_called_once()
         manifest = json.loads((self.output/'manifest.json').read_text())
@@ -103,6 +105,6 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.assertEqual(files.count(str(self.texture)), 1)
         self.assertIn(str(sidecar), files)
         self.assertNotIn(str(alias), files)
-        self.assertEqual(manifest['schema'], 'arp-2')
+        self.assertEqual(manifest['schema'], 'arp-3')
         self.assertEqual(manifest['stop'], 'render input changed')
         self.assertTrue((self.output/'INVALIDATED.json').is_file())

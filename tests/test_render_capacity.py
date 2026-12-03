@@ -1,5 +1,5 @@
 import unittest
-from showcase.render_capacity import is_hip_oom, memory_bytes, parse_process_memory, capacity_refusal
+from arp.render_capacity import is_hip_oom, memory_bytes, parse_process_memory, capacity_refusal
 
 
 class CapacityTests(unittest.TestCase):
@@ -67,9 +67,9 @@ class InstalledAmdSmiSchemaTests(unittest.TestCase):
                 usage=dict(gfx=dict(value=0, unit='ns'), enc=dict(value=0, unit='ns')),
                 sdma_usage=dict(value=0, unit='us'), cu_occupancy='N/A',
                 evicted_time=dict(value=1586, unit='ms')))
-        return [gpu(0, [process(21046, '/…/strata-vision-hip', 1388316000, 8240000),
-                        process(21225, '/…/strata', 20008836000, 8284000)]),
-                gpu(1, [process(21232, '/…/strata-cuda', 24911667200, 9000000)]),
+        return [gpu(0, [process(21046, '/…/external-vision-hip', 1388316000, 8240000),
+                        process(21225, '/…/external-compute', 20008836000, 8284000)]),
+                gpu(1, [process(21232, '/…/external-cuda', 24911667200, 9000000)]),
                 # The iGPU reports a kernel-only process as a bare name, not a record.
                 gpu(2, [dict(process_info='amdgpu_cs'), 'legacy-kernel-entry'])]
 

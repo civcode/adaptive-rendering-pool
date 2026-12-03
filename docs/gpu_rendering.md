@@ -1,41 +1,32 @@
-# Headless Cycles GPU rendering
+# GPU discovery, preflight and safety
 
-For fresh parallel jobs use [standalone Adaptive Rendering Pool](elastic_gpu_workers.md):
-`scripts/adaptive-rendering-pool.py --help`. ARP explicitly selects HIP and OptiX
-workers by exact PCI BDF and live capacity, not Strata state. Its defaults include
-512 vendor-unit minimum free VRAM (AMD MB / NVIDIA MiB), a separate scene-specific
-learned demand and 512 MiB default reserve. These are launch guards, not reservations. No
-CPU renderer, fallback, encoding or resume is available in ARP.
+ARP supports Linux, Blender 4.5 LTS and Cycles HIP (AMD) and OptiX (NVIDIA). It selects enabled devices by canonical function-zero PCI BDF and exact backend. Neither GPU discovery nor VRAM measurements are resource reservations. No CPU renderer, separate CUDA backend, fallback, encoding or resume is provided.
 
-Blender 4.5.17 LTS was tested natively on each Radeon HIP device and the RTX
-4070 Ti SUPER OptiX backend. [Report 0021](../.ai/reports/report-0021.md) documents
-mixed-device ARP validation. Eevee isolation and the distinct Cycles CUDA backend
-remain unverified. Older Strata-dependent selection and CPU+GPU budget controllers
-are historical; see [historical reproduction](../scripts/README.md#retired-drivers).
-Linux CPU scheduling is inherited, without reserved cores or an aggregate grant cap.
+## Portable device policy
 
-## Safety
+Run `arp --discover-devices` alone to emit a version 5 JSON policy. It independently queries `amd-smi list --json` and `nvidia-smi --query-gpu=pci.bus_id,name --format=csv,noheader,nounits`, normalizes PCI domains and rejects malformed or ambiguous vendor inventories. Warnings are written to stderr, JSON to stdout; if no candidate can be identified, the exit code is nonzero. Discovery never loads Blender or renders, and does not modify any files.
 
-- Inspect current `nvidia-smi`, `nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv`, `amd-smi process --general`, `amd-smi metric --mem-usage --temperature`, and `free -h` immediately before use; identify other graphics/compute activity and never interrupt it. Device telemetry may not show every external process. Permission is not a reservation.
-- The independent single-device preview command requires `--approve-dedicated`, exact function-0 PCI BDF and positive vendor-unit `--min-free`. The 4096 MB/MiB example below is conservative for the tested synthetic stills, **not** a guaranteed bound or a real-scene estimate. Measure the actual scene's memory and leave headroom. AMD reports decimal MB and NVIDIA MiB; free VRAM is only a snapshot, not an allocation or workload reservation. The script checks before device initialization and before each frame, but does not police external workloads or hardware faults.
-- Monitor hardware during work and stop cooperatively on the signals in `.ai/PROJECT.md`. Do not use force-killing timeouts; there is no arbitrary GPU timeout. Do not change drivers or host settings. Verify exit status, actual enabled-device log, image and telemetry; an enumerated device alone is not proof of GPU execution.
+All discovered devices are initially disabled because vendor enumeration alone cannot distinguish every integrated/shared-memory GPU or prove Cycles compatibility. Review the hardware, exclude integrated/unsupported devices and enable only intended discrete GPUs. Set any higher per-device floor in the reviewed policy. Device addresses are not hardcoded in the distributed default. Set `--config` to the reviewed JSON or use the per-user configuration path; absent a reviewed policy, rendering fails closed.
 
-## Tested synthetic invocation
+A live probe checks configured device identity, enablement and measured free VRAM. AMD SMI reports decimal MB; NVIDIA SMI reports binary MiB. The effective floor is the stricter of the per-device vendor-unit floor and the job reserve, including upward rounding when invoking the worker preflight. The default reserve is 512 MiB (536,870,912 bytes), the existing minimum is 488.28125 MiB. Worker admission also requires learned or configured per-worker demand, fresh CPU observations and stable headroom. Unknown or invalid measurements never authorize launch.
 
-The example retains the four-thread settings for reproduction of handoff 0002. Use these fixed settings only for controlled standalone reproduction. For new parallel jobs use the standalone ARP above.
+## Read-only checks
 
-Run from the checkout; `output/m1_1` is an existing read-only legacy fixture and its external generated textures must remain accessible. New outputs go in `out/`:
+Use `arp --config render-policy.json --scene scene.blend --output-dir out/check --frames 1-12 --dry-run` to inspect a scene and current candidates without rendering or creating output. Dry-run is not proof of successful worker startup. Inspect `nvidia-smi`, `amd-smi metric --mem-usage --temperature`, `amd-smi process --general` and `free -h` as appropriate before GPU work. Do not interrupt unrelated workloads.
+
+For a direct single-device memory snapshot (not a rendering command):
 
 ```sh
-blender -b output/m1_1/synthetic_showcase.blend --threads 4 --python-exit-code 1 \
-  --python scripts/render_synthetic.py -- \
-  --device hip --approve-dedicated --bdf 0000:03:00.0 --min-free 4096 \
-  --threads 4 --samples 16 --width 1920 --height 1080 --denoise off \
-  --start 55 --end 150 --step 95 --output out/handoff-0002/example
+python -m arp.gpu_preflight --backend nvidia --bdf 0000:01:00.0 --min-free 512
 ```
 
-This selects one HIP device, disables all other Cycles devices including CPU, logs effective sampling/denoising and selects frames 55 and 150. Use `0000:07:00.0` for the other Radeon or `--device optix --bdf 0000:04:00.0` for the NVIDIA; thresholds have different vendor units. This independent tool also supports explicit `--device cpu`; ARP does not. CUDA is exposed as an option but not render-tested. Blender IDs lack PCI function, so nonzero functions are rejected rather than guessed. Denoising defaults to the scene setting unless `--denoise on` or `off` is specified; adaptive sampling stays at the scene setting and is logged.
+Replace the BDF and backend with the actual local device. `--min-free` in this low-level utility uses vendor units, not the public ARP MiB interface. It checks exact PCI identity and valid memory totals and exits nonzero when the requested free-memory threshold is not met. On NVIDIA, worker launch and batch checks also bind the expected GPU UUID and verify the actual Cycles device; see [NVIDIA identity and recovery](nvidia_arp_telemetry.md).
 
-The script numbers output images from `preview_0000.png` for **each process**, not by scene frame. Concurrent workers must use separate output directories and a downstream frame mapping; otherwise files collide. Two independent HIP workers on disjoint synthetic frames improved this small, startup-inclusive test, but VRAM is not pooled and resource contention and different real scenes can change the result. Use concurrent workers only after independent tests and a fresh workload/safety check.
+## Boundaries
 
-For a real-data preview, replace the `.blend`, frame range and output directory above with the actual produced scene and allocated archive path. Single-Radeon real-data rendering was verified in handoff 0003; dual-HIP real-scene preview completed in handoff 0006. See report 0006 and next_development.md for measurements and review caveats. Keep chronological source scope to indices 0–499, retain original textures for exact features, and validate memory, isolation and output on the real scene first. See Blender's [Cycles GPU manual](https://docs.blender.org/manual/en/4.5/render/cycles/gpu_rendering.html) for backend constraints and the [AMD SMI CLI](https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html) for monitoring semantics.
+- ARP preserves the inherited CPU affinity and accounts for external CPU load. It does not impose a CPU core split or stop external processes.
+- Active loss of reliable telemetry, true hardware faults and critical memory pressure are handled conservatively. Owned capacity failures have a distinct verified cooperative recovery path; never deliberately induce pressure on unrelated workloads.
+- The optional `arp-watchdog` command adds an explicitly selected cooperative runtime deadline. Normal ARP has no global runtime deadline. It is not a GPU safety bypass.
+- No portability claim beyond the documented Linux and supported Blender/Cycles scope. Native validation is needed on new hardware; no guarantee of interference-free concurrency is made.
+
+References: [Blender 4.5 GPU rendering](https://docs.blender.org/manual/en/4.5/render/cycles/gpu_rendering.html), [AMD SMI CLI](https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html), [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/).

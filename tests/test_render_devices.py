@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from showcase.render_devices import select_device
+from arp.render_devices import select_device
 
 
 class SelectionTests(unittest.TestCase):

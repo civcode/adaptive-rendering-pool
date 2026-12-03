@@ -5,7 +5,7 @@ Linux read-only telemetry, complete-frame leases and cooperative shutdown.
 from collections import Counter, deque
 from copy import copy
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -21,18 +21,18 @@ import sys
 import time
 import uuid
 
-from showcase import render_scheduler as rs
-from showcase.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
-from showcase.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
-from showcase.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
-from showcase.render_capacity import process_vram_snapshot, capacity_refusal
-from showcase.render_cpu_gate import CpuAdmissionGate
-from showcase.render_gpu_metrics import sample_devices
-from showcase.render_pool import (
+from arp import render_scheduler as rs
+from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
+from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
+from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
+from arp.render_capacity import process_vram_snapshot, capacity_refusal
+from arp.render_cpu_gate import CpuAdmissionGate
+from arp.render_gpu_metrics import sample_devices
+from arp.render_pool import (
     CpuSampler, Ledger, atomic_json, validate_record,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path(__file__).resolve().parent
 
 
 def read_json(path, default=None):
@@ -62,7 +62,7 @@ def bounded_run(args, **kwargs):
     return subprocess.run(args, **kwargs)
 
 
-def probe_devices(policy, detection, minimum, note):
+def probe_devices(policy, minimum, note):
     """Fresh vendor inventory; failures exclude affected devices, never guess."""
     measured = {}
     enabled_vendors = {d['vendor'] for d in policy['devices'] if d.get('enabled', True)}
@@ -74,7 +74,7 @@ def probe_devices(policy, detection, minimum, note):
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             note('PROBE_UNAVAILABLE', vendor, str(exc))
             measured[vendor] = []
-    allowed, _ = rs.eligibility(policy, detection, measured)
+    allowed, _ = rs.eligibility(policy, measured)
     allowed = {d.bdf: (d, m) for d, _, m in allowed
                if m['free_mib'] >= max(minimum, d.min_free_mib)}
     busy = {}
@@ -101,26 +101,13 @@ def probe_devices(policy, detection, minimum, note):
     return allowed, busy
 
 
-def observe_strata(policy, detect):
-    """Optional observation for ARP measurement, never a resource admission condition."""
-    try:
-        return detect(policy)
-    except Exception as exc:
-        result = rs.Detection(rs.UNKNOWN)
-        result.evidence.append('optional Strata observation unavailable: ' + str(exc))
-        return result
-
-
 def arp_device(device):
-    return device.enabled and ((device.vendor == 'amd' and device.backend.upper() == 'HIP'
-                                and not device.excluded_when)
-                               or (device.vendor == 'nvidia' and device.backend.upper() == 'OPTIX'
-                                   and not set(device.excluded_when) - {'strata_present_or_unknown'}))
+    return device.enabled and (device.vendor, device.backend.upper()) in {('amd', 'HIP'), ('nvidia', 'OPTIX')}
 
 
 def arp_layout_policy(policy, layout):
-    """Scope inventory to supported devices; ignore only the retired inference exclusion."""
-    return dict(policy, devices=[dict(d, excluded_when=[]) for d in policy['devices']
+    """Scope live inventory to configured, supported, selected devices."""
+    return dict(policy, devices=[dict(d) for d in policy['devices']
                                   if rs.normalize_bdf(d['bdf']) in layout and arp_device(rs.Device.from_config(d))])
 
 
@@ -267,7 +254,7 @@ def worker_command(opts, scene, device, threads, identity, directory, name):
     unit = 10**6 if device.vendor == 'amd' else MIB
     effective = max(opts.worker_vram_reserve_bytes, max(device.min_free_mib, opts.min_free)*unit)
     cmd = [opts.blender, *BLENDER_READ_ONLY, str(scene), '--python-exit-code', '1',
-           '--python', str(ROOT/'scripts/render_worker.py'), '--',
+           '--python', str(PACKAGE/'render_worker.py'), '--',
            '--device', device.backend.lower(), '--threads', str(threads),
            '--samples', str(opts.samples), '--width', str(opts.width), '--height', str(opts.height),
            '--denoise', opts.denoise, '--persistent-data', opts.persistent_data,
@@ -294,7 +281,7 @@ def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
     log = (directory/'render-log.txt').open('wb')
     try:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                pass_fds=(lock_fd,), start_new_session=True)
+                                pass_fds=lock_fd if isinstance(lock_fd, tuple) else (lock_fd,), start_new_session=True)
     except BaseException:
         log.close()
         raise
@@ -338,7 +325,7 @@ def weighted_observation(window, keys):
     return demand, host, peaks
 
 
-def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, detect,
+def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
              probe=probe_devices, launch=spawn, sampler=None, safety=None, memory=host_free_mib,
              ppid_probe=None, vram_probe=None, process_probe=None, process_poll=1., nvidia_probe=nvidia_snapshot,
              admission=None):
@@ -370,8 +357,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
     last_feedback = 0.
     last_devices = 0.
     allowed, gpu_busy = {}, {}
-    last_state = None
-    state_history = []
     stop = None
     probe_future = None
     have_snapshot = False
@@ -507,7 +492,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
 
     def background_probe():
         notices = []
-        devices, busy = probe(scope, rs.Detection(rs.UNKNOWN), opts.min_free, lambda *v: notices.append(v))
+        devices, busy = probe(scope, opts.min_free, lambda *v: notices.append(v))
         return devices, busy, notices, time.monotonic()
 
     def stop_signal(sig, _):
@@ -611,12 +596,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
                     and admission.full_layout_warmed(slot_states())):
                 full_layout_reached = True
                 event('full-layout-warmed')
-            # Detection is independent of batch completion, including busy NVIDIA workers.
-            detection = observe_strata(policy, detect)
-            if detection.state != last_state:
-                note('STRATA', detection.state, detection.evidence[:8])
-                last_state = detection.state
-                state_history.append(dict(seconds=now-started, state=detection.state))
             # Vendor CLI probes are deliberately off the dispatch path; a slow
             # inventory query must not stall workers' next frame assignment.
             if probe_future is not None and probe_future.done():
@@ -725,8 +704,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
                     host_cpu_raw_percent=cpu_raw, cpu_gate=cpu_gate.observation(now),
                     host_available_mib=free_host, completed=len(ledger.done),
                     pending=len(ledger.pending), devices_state=counts,
-                    required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
-                    strata=detection.state)
+                    required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout})
                 metrics_future = (metrics_executor.submit(sample_devices, tuple(admission.layout), nv) if nv
                                   else metrics_executor.submit(sample_devices, tuple(admission.layout)))
                 last_metrics = now
@@ -811,7 +789,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
                             worker_busy_cores=demand,
                             peak_worker_busy_cores=peaks, whole_gpu_percent=gpu_busy,
                             current_threads=ledger.grants, next_threads=grants,
-                            strata=detection.state, completed=len(ledger.done),
+                            completed=len(ledger.done),
                             session_fps=fps, free_host_mib=free_host,
                             free_vram={k: dict(value=m['free_mib'], unit=m.get('unit'))
                                        for k, (_, m) in allowed.items()}), sort_keys=True)+'\n')
@@ -986,10 +964,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
             note('VRAM_FINAL_RELEASE_PROBE_FAILED', str(exc))
         if refused_pids:
             stop = stop or 'capacity-refusal resource release not confirmed'
-    # Final inference observation is optional benchmark metadata, not a stop condition.
-    final_detection = observe_strata(policy, detect)
-    if final_detection.state != last_state:
-        state_history.append(dict(seconds=time.monotonic()-started, state=final_detection.state))
     exact_satisfied = None
     if admission.required:
         exact_satisfied = full_layout_reached and not stop and len(ledger.done) == len(ledger.frames)
@@ -1002,7 +976,6 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
                 failures=dict(ledger.failures), worker_restarts=dict(restarts),
                 cpu_capacity=capacity, logical_cpus=logical_cpus,
                 cpu_affinity=sorted(sampler.cpus), thread_mode='fixed',
-                strata_history=state_history,
                 mean_host_cpu_percent=(100*cpu_integral/cpu_seconds if cpu_seconds else None),
                 mean_whole_gpu_percent={k: v[0]/v[1] for k, v in gpu_samples.items()},
                 telemetry=str(telemetry_path) if telemetry_path.exists() else None,
@@ -1023,22 +996,32 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note, dete
                     unconfirmed_releases=sorted(admission.await_release)))
 
 
-LOCK_PATH = Path.home()/'.cache/visual-odometry-showcase/render-pool.lock'
+LOCK_PATH = Path.home()/'.cache/arp/render-pool.lock'
+# Migration guard: the old embedded supervisor owns this same lock. Keep both
+# inherited by workers until consumers have migrated; never allow parallel pools.
+LEGACY_LOCK_PATH = Path.home()/'.cache/visual-odometry-showcase/render-pool.lock'
+
+
+@contextmanager
+def pool_locks():
+    with ExitStack() as stack:
+        fds = tuple(stack.enter_context(pool_lock(p)) for p in (LOCK_PATH, LEGACY_LOCK_PATH))
+        yield fds
+
+
 SOURCE_FILES = (
-    'scripts/adaptive-rendering-pool.py', 'showcase/arp_cli.py',
-    'scripts/scan_arp_dependencies.py', 'showcase/arp_inputs.py',
-    'showcase/render_observation.py', 'scripts/render_worker.py', 'scripts/gpu_preflight.py',
-    'showcase/render_devices.py', 'showcase/render_scheduler.py', 'showcase/render_pool.py',
-    'showcase/render_pool_host.py', 'showcase/render_elastic.py', 'showcase/render_capacity.py',
-    'showcase/render_nvidia_telemetry.py', 'showcase/render_cpu_gate.py', 'showcase/render_gpu_metrics.py',
+    '__init__.py', '__main__.py', 'entrypoint.py', 'arp_cli.py',
+    'scan_arp_dependencies.py', 'arp_inputs.py', 'render_worker.py', 'gpu_preflight.py',
+    'render_devices.py', 'render_scheduler.py', 'render_pool.py', 'render_pool_host.py',
+    'render_elastic.py', 'render_capacity.py', 'render_nvidia_telemetry.py',
+    'render_cpu_gate.py', 'render_gpu_metrics.py', 'device_discovery.py',
 )
 
 
-def dry_run(opts, policy, effective, detect, asset_seconds):
+def dry_run(opts, policy, effective, asset_seconds):
     admission = opts.admission
-    detection = observe_strata(policy, detect)
     scope = arp_layout_policy(policy, admission.layout)
-    allowed, _ = probe_devices(scope, rs.Detection(rs.UNKNOWN), opts.min_free,
+    allowed, _ = probe_devices(scope, opts.min_free,
                                lambda *v: print(*v, file=sys.stderr))
     inventory = {}
     if admission.optional_devices:
@@ -1053,17 +1036,19 @@ def dry_run(opts, policy, effective, detect, asset_seconds):
             candidates.append(b)
     unavailable = sorted(admission.layout.keys() - set(candidates))
     print(json.dumps(dict(**effective, asset_inspection_seconds=asset_seconds,
-                         strata=detection.state, gpu_candidates=candidates,
+                         gpu_candidates=candidates,
                          unavailable_gpus=unavailable, gpu_available=bool(candidates),
                          cpu_capacity=len(os.sched_getaffinity(0)), logical_cpus=os.cpu_count()), indent=2))
     return int(not candidates or (admission.required and bool(unavailable)))
 
 
-def main(argv=None, detect=None):
-    from showcase.arp_cli import arguments
-    if detect is None:
-        from showcase.render_observation import detect
-    opts, policy = arguments(argv)
+def main(argv=None):
+    from arp.arp_cli import arguments
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ['--discover-devices']:
+        from arp.device_discovery import main as discover
+        return discover()
+    opts, policy = arguments(args)
     scene, out = Path(opts.scene).resolve(), Path(opts.out).resolve()
     if not scene.is_file():
         raise SystemExit('scene file missing: ' + str(scene))
@@ -1076,7 +1061,7 @@ def main(argv=None, detect=None):
         raise SystemExit('Blender executable not found')
     opts.blender = str(Path(blender).resolve(strict=True))
     job_config = Path(opts.job_config) if getattr(opts, 'job_config', None) is not None else None
-    fixed = (Path(opts.policy).absolute(), Path(opts.blender), *(ROOT/p for p in SOURCE_FILES),
+    fixed = (Path(opts.policy).absolute(), Path(opts.blender), *(PACKAGE/p for p in SOURCE_FILES),
              *((job_config,) if job_config is not None else ()))
     def require_fresh_output():
         if out.resolve() != out or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
@@ -1088,15 +1073,12 @@ def main(argv=None, detect=None):
                                                         opts.config_digest, expected_job)
         require_fresh_output()
         discovery = inputs.discovery()
-        timeline = json.loads(inputs.timeline.read_text()) if opts.fps is None and inputs.timeline.is_file() else {}
-        if not isinstance(timeline, dict):
-            raise ValueError('invalid timeline settings')
     except (OSError, ValueError, RuntimeError) as exc:
         raise SystemExit(str(exc)) from exc
     frames, admission = opts.frame_ids, opts.admission
-    fps = opts.fps if opts.fps is not None else timeline.get('fps', 30)
+    fps = opts.fps if opts.fps is not None else 30
     if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
-        raise SystemExit('invalid timeline fps')
+        raise SystemExit('invalid output fps')
     effective = dict(render_pool='arp', cpu=False,
                      frames=frames, scene=str(scene), output_dir=str(out),
                      policy_path=str(Path(opts.policy).resolve()), policy_sha256=opts.config_digest,
@@ -1113,7 +1095,7 @@ def main(argv=None, detect=None):
                      width=opts.width, height=opts.height,
                      samples=opts.samples, denoise=opts.denoise, persistent_data=opts.persistent_data, fps=fps)
     if opts.dry_run:
-        return dry_run(opts, policy, effective, detect, asset_seconds)
+        return dry_run(opts, policy, effective, asset_seconds)
     # Fail before launching any render workers if PNG decoding support is absent.
     from PIL import Image  # noqa: F401
     if os.sched_getaffinity(0) != initial_cpus:
@@ -1122,7 +1104,7 @@ def main(argv=None, detect=None):
                     asset_discovery=discovery,
                     thread_policy=dict(mode='fixed', cpu=False, workers=admission.total_limit,
                                        gpu_threads=opts.threads_per_worker))
-    with pool_lock(LOCK_PATH) as lock_fd:
+    with pool_locks() as lock_fd:
         try:
             require_fresh_output()
             identity = inputs.snapshot(settings)
@@ -1147,7 +1129,7 @@ def main(argv=None, detect=None):
             ledger = Ledger(frames, retries=0)  # Unknown worker failures stop; capacity refusals requeue separately.
             if os.sched_getaffinity(0) != initial_cpus:
                 raise SystemExit('unexpected CPU affinity change before worker launch; inspect launch environment')
-            summary = run_pool(opts, policy, scene, identity['id'], ledger, session, lock_fd, note, detect,
+            summary = run_pool(opts, policy, scene, identity['id'], ledger, session, lock_fd, note,
                                admission=admission)
             try:
                 # For links, also re-resolve Blender's indirect library paths;
@@ -1163,7 +1145,7 @@ def main(argv=None, detect=None):
                 if not (summary['stop'] or '').startswith('Stopped (safety)'):
                     summary['stop'] = 'render input changed'
             complete = set(ledger.done) == set(frames) and not summary['stop']
-            manifest = dict(schema='arp-2', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
+            manifest = dict(schema='arp-3', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
                             frames_expected=len(frames), complete=complete, asset_inspection_seconds=asset_seconds,
                             **summary)
             atomic_json(session/'manifest.json', manifest)

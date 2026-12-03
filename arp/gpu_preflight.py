@@ -5,6 +5,8 @@ import math
 import re
 import subprocess
 
+from arp.render_scheduler import normalize_bdf
+
 
 def run(args):
     return subprocess.check_output(args, text=True, timeout=10)
@@ -17,13 +19,12 @@ def check(backend,bdf,minimum_mb):
     if backend=='nvidia':
         rows=[[v.strip() for v in row.split(',')] for row in run(['nvidia-smi','--query-gpu=pci.bus_id,memory.free,memory.total','--format=csv,noheader,nounits']).splitlines()]
         # NVIDIA emits eight domain digits; normalize through integer PCI domain.
-        normalize=lambda s: s.lower().removeprefix('00000000:').removeprefix('0000:')
-        matches=[row for row in rows if normalize(row[0])==normalize(bdf)]
+        matches=[row for row in rows if normalize_bdf(row[0])==normalize_bdf(bdf)]
         if len(matches)!=1: raise RuntimeError('GPU BDF not found uniquely')
         free,total=map(int,matches[0][1:]); unit='MiB'
     else:
         devices=json.loads(run(['amd-smi','list','--json']))
-        found=[x for x in devices if x['bdf'].lower()==bdf.lower()]
+        found=[x for x in devices if normalize_bdf(x['bdf'])==normalize_bdf(bdf)]
         if len(found)!=1: raise RuntimeError('GPU BDF not found uniquely')
         rows=json.loads(run(['amd-smi','metric','--mem-usage','--json']))['gpu_data']
         matches=[x for x in rows if x['gpu']==found[0]['gpu']]

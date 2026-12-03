@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from showcase.render_elastic import WorkerAdmission, SlotState, parse_layout, hip_free_bytes
+from arp.render_elastic import WorkerAdmission, SlotState, parse_layout, hip_free_bytes
 
 A, B = '0000:03:00.0', '0000:07:00.0'
 LAYOUT = {A: 3, B: 2}

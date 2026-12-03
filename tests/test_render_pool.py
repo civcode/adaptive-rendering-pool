@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from showcase.render_pool import AdaptiveBudget, Ledger, capacity_floor, fingerprint, validate_record
+from arp.render_pool import AdaptiveBudget, Ledger, capacity_floor, fingerprint, validate_record
 
 
 class BudgetTests(unittest.TestCase):

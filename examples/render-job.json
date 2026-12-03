@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "scene": "scene.blend",
+  "output_dir": "render",
+  "frames": "1-240",
+  "samples": 16,
+  "gpu_vram_reserve_mib": 512,
+  "worker_vram_estimate_mib": 0
+}

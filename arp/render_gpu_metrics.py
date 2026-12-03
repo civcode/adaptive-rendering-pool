@@ -11,7 +11,7 @@ import re
 import subprocess
 import time
 
-from showcase.render_nvidia_telemetry import _query, _rows, parse_inventory
+from arp.render_nvidia_telemetry import _query, _rows, parse_inventory
 
 
 def _number(path, scale=1, minimum=0, maximum=None):

@@ -8,11 +8,11 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 
-from showcase import render_scheduler as rs
-from showcase.render_elastic import WorkerAdmission
-from showcase.render_pool import Ledger, atomic_json, digest
-from showcase.arp_cli import arguments
-from showcase.render_pool_host import Worker, run_pool, configured_admission, worker_command
+from arp import render_scheduler as rs
+from arp.render_elastic import WorkerAdmission
+from arp.render_pool import Ledger, atomic_json, digest
+from tests.policy_fixture import arguments, POLICY_PATH
+from arp.render_pool_host import Worker, run_pool, configured_admission, worker_command
 
 A, B = '0000:03:00.0', '0000:07:00.0'
 LAYOUT = {A: 3, B: 2}
@@ -113,7 +113,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                      w.key in rendered and w.process.returncode is None]
         return base - len(residents)*3000000000
 
-    def run_layout(self, o, free, n=120, detect=None, process_probe=None, sampler=None, safety=None, ppid_probe=None, memory=lambda: 65536):
+    def run_layout(self, o, free, n=120, process_probe=None, sampler=None, safety=None, ppid_probe=None, memory=lambda: 65536):
         ledger = Ledger(range(1, n+1))
         if process_probe is None:
             def process_probe():
@@ -121,7 +121,6 @@ class LayoutLifecycleTests(unittest.TestCase):
                             if w.device.bdf == b and w.process.returncode is None} for b in LAYOUT}
         summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger,
             self.session, 0, lambda *v: self.notes.append(v),
-            detect or (lambda _: rs.Detection(rs.PRESENT)),
             probe=lambda *args: (DEVICES, {}), launch=self.launch, sampler=sampler or Sampler(),
             safety=safety or Safety(), memory=memory, vram_probe=free, ppid_probe=ppid_probe,
             process_probe=process_probe, process_poll=.001)
@@ -159,7 +158,7 @@ class LayoutLifecycleTests(unittest.TestCase):
         o = opts()
         c = configured_admission(o, POLICY)
         c.progress_timeout = 1.
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, lambda b: self.free(b, 9000000000 if b == A else 18000000000))
         self.assertIn('required layout unsatisfied: timed out', s['stop'])
         self.assertLess(len(ledger.done), 120)
@@ -172,8 +171,8 @@ class LayoutLifecycleTests(unittest.TestCase):
         self.assertEqual(len(self.spawned), 1)
         self.assertLess(len(ledger.done), 120)
 
-    def test_exact_calibration_can_consume_entire_tail_despite_unknown_strata(self):
-        ledger, s = self.run_layout(opts(), self.free, n=5, detect=lambda _: rs.Detection(rs.UNKNOWN))
+    def test_exact_calibration_can_consume_entire_tail(self):
+        ledger, s = self.run_layout(opts(), self.free, n=5)
         self.assertIsNone(s['stop'])
         self.assertTrue(s['worker_admission']['exact_layout_satisfied'])
         self.assertEqual(len(ledger.done), 5)
@@ -188,7 +187,7 @@ class LayoutLifecycleTests(unittest.TestCase):
         o.cpu_admission_threshold = 80
         c = configured_admission(o, POLICY)
         c.progress_timeout = 1.
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, self.free, sampler=Busy())
         self.assertIn('required layout unsatisfied: timed out', s['stop'])
         self.assertGreater(s['worker_admission']['cpu_admission']['blocked_episodes'], 0)
@@ -246,7 +245,7 @@ class LayoutLifecycleTests(unittest.TestCase):
         def processes():
             return {b: {w.process.pid: 3000000000 for w in self.spawned
                         if w.device.bdf == b and w.process.returncode is None} for b in LAYOUT}
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, self.free, n=120, process_probe=processes)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 120)
@@ -265,7 +264,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                 if w.device.bdf == bdf and w.process.returncode is None and not w.completed:
                     return 4000000000
             return self.free(bdf)
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, free, n=120)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 120)
@@ -282,7 +281,7 @@ class LayoutLifecycleTests(unittest.TestCase):
         o.gpu_worker_layout = {A: None, B: None}
         c = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes,
                             dict.fromkeys(LAYOUT, 512000000), up=0, cooldown=0)
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, self.free, n=240)
         self.assertIsNone(s['stop'])
         self.assertEqual(len(ledger.done), 240)
@@ -308,7 +307,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                 w.process.returncode = -11
             return w
         self.launch = crash
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, self.free, n=120)
         self.assertIn('exited before pool completion', s['stop'])
         self.assertLess(len(ledger.done), 120)
@@ -333,7 +332,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                 return 2500000000 if any(w.process.returncode is not None for w in a) else 1500000000
             return self.free(bdf)
 
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, free, n=240)
         self.assertTrue(triggered)
         self.assertIsNone(s['stop'])
@@ -363,7 +362,7 @@ class LayoutLifecycleTests(unittest.TestCase):
                 return 2500000000 if all(w.process.returncode is not None for w in a) else 400000000
             return self.free(bdf)
 
-        with patch('showcase.render_pool_host.configured_admission', return_value=c):
+        with patch('arp.render_pool_host.configured_admission', return_value=c):
             ledger, s = self.run_layout(o, free, n=240)
         self.assertTrue(triggered)
         self.assertIsNone(s['stop'])

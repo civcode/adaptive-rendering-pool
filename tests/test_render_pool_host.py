@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from showcase.arp_cli import arguments
-from showcase.render_pool_host import admission_record, configured_admission, pool_lock
+from tests.policy_fixture import arguments, POLICY_PATH
+from arp.render_pool_host import admission_record, configured_admission, pool_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 A, B, RTX = '0000:03:00.0', '0000:07:00.0', '0000:04:00.0'
@@ -53,7 +53,7 @@ class DefaultsTests(unittest.TestCase):
                 arguments(argv+['--worker-admission-cpu-threshold-percent', value])
         with self.assertRaises(SystemExit):
             arguments(argv+['--cpu-target', '90'])
-        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        policy = json.loads((POLICY_PATH).read_text())
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'policy.json'
             for value, expected in ((None, 80), (85, 85)):
@@ -93,7 +93,7 @@ class DefaultsTests(unittest.TestCase):
             arguments(argv[:-1]+['--max-workers-per-gpu', '4'])
     def test_auto_arp_worker_ceiling_policy_override_and_fallback(self):
         argv = ['--scene', 'x.blend', '--frames', '1-240', '--output-dir', 'x']
-        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        policy = json.loads((POLICY_PATH).read_text())
         with tempfile.TemporaryDirectory() as tmp:
             policy_path = Path(tmp)/'policy.json'
             for value, expected in ((None, 3), (2, 2), ('uncapped', None)):
@@ -129,7 +129,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_auto_arp_policy_override_and_missing_grant_fallback(self):
         argv = ['--scene', 'x.blend', '--frames', '1-8', '--output-dir', 'x']
-        policy = json.loads((ROOT/'config/render_policy.json').read_text())
+        policy = json.loads((POLICY_PATH).read_text())
         with tempfile.TemporaryDirectory() as tmp:
             policy_path = Path(tmp)/'policy.json'
             for grant, expected in ((None, 6), (12, 12)):
@@ -176,14 +176,13 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
     POLICY = {'devices': [dict(name='gpu0', bdf='0000:03:00.0', backend='HIP', vendor='amd',
                                min_free_mib=512, enabled=True),
                           dict(name='gpu1', bdf='0000:07:00.0', backend='HIP', vendor='amd',
-                               min_free_mib=512, enabled=True)],
-              'strata_identity': {'engine_executables': ['/no/strata']}}
+                               min_free_mib=512, enabled=True)]}
 
     def admission(self, opts):
         return configured_admission(opts, self.POLICY)
 
     def test_defaults_are_the_delivered_cadence(self):
-        from showcase.render_pool_host import admission_record
+        from arp.render_pool_host import admission_record
         a, policy = arguments(self.LAYOUT)
         self.assertEqual((a.worker_scale_up_seconds, a.worker_scale_down_seconds,
                           a.worker_cooldown_seconds), (5., 3., 30.))
@@ -194,7 +193,7 @@ class ElasticAdmissionCadenceTests(unittest.TestCase):
                           record['cooldown_seconds']), (5., 3., 30.))
 
     def test_overrides_reach_the_admission_policy_and_manifest_record(self):
-        from showcase.render_pool_host import admission_record
+        from arp.render_pool_host import admission_record
         a, _ = arguments(self.LAYOUT + ['--worker-scale-up-delay-seconds', '2', '--worker-scale-down-delay-seconds',
                                         '1.5', '--gpu-recovery-cooldown-seconds', '4'])
         c = self.admission(a)

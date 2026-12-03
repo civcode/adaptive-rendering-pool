@@ -10,7 +10,7 @@ import re
 import subprocess
 import time
 
-from showcase.render_scheduler import normalize_bdf
+from arp.render_scheduler import normalize_bdf
 
 MIB = 1 << 20
 UUID = re.compile(r'^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)

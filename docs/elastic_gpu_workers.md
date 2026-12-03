@@ -7,34 +7,33 @@ video, resume old jobs, manipulate affinity, or choose a fallback scheduler.
 ## Run a fresh job
 
 ```sh
-python3 scripts/adaptive-rendering-pool.py --help
-python3 scripts/adaptive-rendering-pool.py \
-  --blender /opt/blender/current/blender --scene scene.blend \
-  --output-dir out/shared/render --frames 1-240 --dry-run
+arp --help
+arp \
+  --config render-policy.json --scene scene.blend \
+  --output-dir out/render --frames 1-240 --dry-run
 ```
 
-Only `--scene`, `--output-dir` and `--frames` are required (Blender defaults to
+With a reviewed device policy, only `--scene`, `--output-dir` and `--frames` are required (Blender defaults to
 `blender` on PATH). Dry-run starts a read-only Blender inspector and lists live
 VRAM candidates; it does not start render workers or create an output directory.
 Repeat `--asset` only to supplement the [supported dependency inventory](arp_assets.md).
-Remove `--dry-run` to render. Invocation expresses the operator's intent; agent
-jobs still require authorization under the project workflow.
+Remove `--dry-run` to render after reviewing the candidates.
 
-ARP takes the per-user lock, checks its inherited CPU mask and fingerprints
+ARP takes the per-user locks (including the old embedded-pool lock during migration), checks its inherited CPU mask and fingerprints
 scene, resolved inputs, config, Blender executable and implementation. Outputs
 must pass full PNG decode, hash and worker/lease/device/thread-grant checks.
-`arp-2` manifests store the actual native asset inventory, not a declaration.
-They are not compatible with historical `arp-1` identities; no resume is offered.
+`arp-3` manifests store the actual native asset inventory, not a declaration.
+They are not compatible with historical `arp-1`/`arp-2` identities; no resume is offered.
 
 | Setting | Default |
 | --- | --- |
-| Configured scope | Both AMD HIP R9700s (`0000:03:00.0`, `0000:07:00.0`) and NVIDIA OptiX (`0000:04:00.0`) |
+| Configured scope | Enabled devices in a reviewed local policy; no preselected hardware |
 | Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
 | Live VRAM floor and reserve | 512 AMD MB / 512 NVIDIA MiB; default reserve 512 MiB (536,870,912 bytes); minimum 488.28125 MiB |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
-| Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata from timeline or 30 |
+| Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
 sets a uniform ceiling, or `--gpu-worker-limits BDF=N|uncapped,...` selects a subset
@@ -53,8 +52,8 @@ normal final drain.
 ## Admission and safety
 
 - Exact PCI/vendor/backend identity and fresh resource checks govern admission.
-  Strata state is diagnostic only. No inference control or guarantee of
-  noninterference; do not deliberately induce memory pressure.
+  No application-specific process identity is consulted. No interference-free
+  concurrency guarantee; do not deliberately induce memory pressure.
 - The CPU launch gate uses a time-weighted 3-second window on the inherited
   allowed CPU set, sampled about every 0.5 s, with a 1.5 s maximum sample age.
   Invalid/stale observations or load at/above the threshold inhibit new starts,
@@ -97,14 +96,14 @@ normal final drain.
 }
 ```
 
-Run `python3 scripts/adaptive-rendering-pool.py --job-config job.json`, or override
+Run `arp --job-config job.json`, or override
 individual values, e.g. `--job-config job.json --samples 8 --asset extras`.
 CLI-only `--scene scene.blend --output-dir render --frames 1-240` also works.
 Explicit CLI values override the job, then policy and built-in defaults apply.
 CLI assets replace the entire job array. A CLI worker constraint replaces the
 entire job constraint group; at most one constraint is allowed in either layer.
 Job keys are public option names in snake_case, except invocation-only `config`,
-`job_config`, `dry_run` and `help`. `schema_version` is optional integer 1.
+`job_config`, `discover_devices`, `dry_run` and `help`. `schema_version` is optional integer 1.
 Unknown, duplicate, nested, null, nonfinite or incorrectly typed values are
 rejected; numeric strings are not numbers. Paths in the job are relative to the
 job file, including Blender paths containing a slash; bare Blender commands use
@@ -116,9 +115,9 @@ not accepted. Both public VRAM settings are fractional MiB rounded upward to
 bytes; the worker hint defaults to zero and never caps allocation. Host RAM is
 integer MiB (minimum 4096). Vendor device floors remain separate.
 
-## Configuration v4
+## Configuration v5
 
-`--config` selects a JSON file (default [`config/render_policy.json`](../config/render_policy.json)).
+`--config` selects a JSON file. The default is the reviewed per-user `arp/render_policy.json` under `$XDG_CONFIG_HOME` (or `~/.config`); otherwise the packaged [empty template](../arp/default_policy.json) is used. Generate a local policy using `arp --discover-devices` and enable only reviewed supported discrete devices. See [GPU discovery](gpu_rendering.md).
 `devices` sets exact BDFs, enabled backends and vendor-unit floors
 (`devices[].min_free_mib` is historically named; AMD means MB, NVIDIA MiB).
 Floors cannot be set below 512. `arp` holds worker and resource defaults;
@@ -141,6 +140,5 @@ Advanced timings belong in `scheduling`, not on the command line:
 The slot delay is distinct from per-GPU recovery cooldown. The stop grace
 controls cooperative worker shutdown, not ordinary render duration.
 
-See [GPU preflight and independent tools](gpu_rendering.md), [benchmark evidence](arp_benchmarks.md),
-and [historical reproduction](../scripts/README.md#retired-drivers). No online FPS
+See [GPU preflight](gpu_rendering.md) and [migration notes](migration.md). No online FPS
 optimizer or claim of optimal worker count is implemented.

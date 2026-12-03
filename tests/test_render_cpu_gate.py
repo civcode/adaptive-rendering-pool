@@ -1,5 +1,5 @@
 import unittest
-from showcase.render_cpu_gate import CpuAdmissionGate
+from arp.render_cpu_gate import CpuAdmissionGate
 
 
 def sample(percent, seconds=.5):

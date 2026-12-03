@@ -4,19 +4,19 @@ One-shot mode renders an explicit frame list. Persistent mode polls an assignmen
 file written by Adaptive Rendering Pool and stops cooperatively, so a device can be
 released between batches instead of being killed mid-frame.
 
-Example: blender -b scene.blend --python-exit-code 1 --python scripts/render_worker.py
+Example: blender -b scene.blend --python-exit-code 1 --python arp/render_worker.py
   -- --frames 1-120 --device hip --bdf 0000:03:00.0 --min-free 512 --threads 15
-  --approve-dedicated --output out/shared/direct-worker
+  --approve-dedicated --output out/direct-worker
 """
 import argparse, json, os, re, struct, sys, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT/'scripts'))
+sys.path.insert(0, str(ROOT))
 import bpy
-from showcase.render_scheduler import parse_frames
-from showcase.render_pool import digest
-from showcase.render_capacity import CapacityUnavailable, is_capacity_reading, oom_kind
-from showcase.render_nvidia_telemetry import MIB, query_inventory
+from arp.render_scheduler import parse_frames
+from arp.render_pool import digest
+from arp.render_capacity import CapacityUnavailable, is_capacity_reading, oom_kind
+from arp.render_nvidia_telemetry import MIB, query_inventory
 
 
 def png_size(path):
@@ -34,7 +34,7 @@ def write_json(path, payload):
 
 
 def preflight_gpu(a, minimum):
-    from gpu_preflight import check
+    from arp.gpu_preflight import check
     if a.device == 'optix' and a.elastic_admission:
         entry = query_inventory().get(a.bdf)
         if not entry or entry['uuid'] != a.gpu_uuid or entry['free_bytes'] is None:
@@ -51,7 +51,7 @@ def configure(a, s):
     s.render.threads_mode = 'FIXED'; s.render.threads = a.threads
     if a.denoise != 'scene': s.cycles.use_denoising = (a.denoise == 'on')
     if a.device == 'cpu': return None
-    from showcase.render_devices import select_device
+    from arp.render_devices import select_device
 
     def preflight():
         result = preflight_gpu(a, a.min_free)
@@ -217,7 +217,7 @@ def main():
                 if request.get('action') == 'stop':
                     write_json(status, dict(worker=a.worker, state='stopped', token=seen, rendered=len(manifest['frames']))); return
                 if gpu and a.preflight_per_batch:
-                    from gpu_preflight import check
+                    from arp.gpu_preflight import check
                     if a.device == 'hip':
                         root = Path('/sys/bus/pci/devices') / a.bdf
                         try:

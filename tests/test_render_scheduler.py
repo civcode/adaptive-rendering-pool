@@ -1,14 +1,10 @@
-"""Tests for Strata-aware render scheduling, device eligibility and manifests.
-
-No live GPU tools or processes are required: process snapshots and vendor
-measurements are injected.
-"""
+"""Tests for device eligibility and generic frame work units; no GPU tools required."""
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from showcase import render_scheduler as rs
+from arp import render_scheduler as rs
 
 POLICY = {
     'policy_version': 1,
@@ -16,16 +12,10 @@ POLICY = {
         dict(name='R9700 0', bdf='0000:03:00.0', backend='HIP', vendor='amd', min_free_mib=4096),
         dict(name='R9700 1', bdf='0000:07:00.0', backend='HIP', vendor='amd', min_free_mib=4096),
         dict(name='RTX 4070 Ti SUPER', bdf='0000:04:00.0', backend='OPTIX', vendor='nvidia',
-             min_free_mib=4096, excluded_when=['strata_present_or_unknown']),
+             min_free_mib=4096),
         dict(name='Radeon 890M', bdf='0000:7e:00.0', backend='HIP', vendor='amd', min_free_mib=1024,
              enabled=False, note='shared with the desktop session'),
     ],
-    'strata_identity': {
-        'engine_servers': [dict(path='/opt/Strata/serve/server.py', required_args=['--engine'])],
-        'engine_executables': ['/opt/Strata/build-*/strata', '/opt/Strata/build-*/bin/strata-*'],
-        'engine_arg_markers': ['--engine strata'],
-        'telemetry_monitor_paths': ['/opt/Strata-lab/tools/gfxhub_capture.py', '/opt/strata-monitor/build/strata-monitor'],
-    },
     'thread_budget': dict(total_logical_threads=30, physical_cores=16),
 }
 MEASURED = dict(amd=[dict(index=0, bdf='0000:03:00.0', name='R9700 0', free_mib=11469),
@@ -34,80 +24,32 @@ MEASURED = dict(amd=[dict(index=0, bdf='0000:03:00.0', name='R9700 0', free_mib=
                 nvidia=[dict(index=0, bdf='0000:04:00.0', name='RTX', free_mib=856, total_mib=16376)])
 
 
-def proc(pid, argv, exe=None, readable=True):
-    return rs.ProcessInfo(pid, argv, exe, readable)
-
-
-class IdentityTests(unittest.TestCase):
-    def classify(self, processes):
-        return rs.classify_processes(processes, POLICY['strata_identity'])
-
-    def test_engine_server_with_engine_argument_is_present(self):
-        out = self.classify([proc(101, ['/opt/Strata/.venv/bin/python', '/opt/Strata/serve/server.py',
-                                        '--engine', 'strata', '--port', '8081'])])
-        self.assertEqual(out.state, rs.PRESENT)
-        self.assertEqual([p.pid for p in out.engine], [101])
-
-    def test_native_engine_build_process_is_present(self):
-        out = self.classify([proc(202, ['/opt/Strata/build-0093-hip/strata', '--serve']),
-                             proc(203, ['/opt/Strata/build-0093-cuda/strata', '--serve'])])
-        self.assertEqual(out.state, rs.PRESENT)
-        self.assertEqual(sorted(p.pid for p in out.engine), [202, 203])
-
-    def test_telemetry_monitor_is_not_the_engine(self):
-        out = self.classify([proc(301, ['/usr/bin/python3', '/opt/Strata-lab/tools/gfxhub_capture.py', '--interval', '1']),
-                             proc(302, ['/opt/strata-monitor/build/strata-monitor'])])
-        self.assertEqual(out.state, rs.CONFIRMED if hasattr(rs, 'CONFIRMED') else rs.ABSENT)
-        self.assertEqual(out.engine, [])
-        self.assertEqual(sorted(p.pid for p in out.monitor), [301, 302])
-
-    def test_server_path_without_engine_argument_is_ambiguous_not_absent(self):
-        out = self.classify([proc(401, ['/usr/bin/python3', '/opt/Strata/serve/server.py', '--port', '8081'])])
-        self.assertEqual(out.state, rs.UNKNOWN)
-        self.assertTrue(any('not its engine arguments' in e for e in out.evidence))
-
-    def test_unreadable_process_cannot_prove_absence(self):
-        out = self.classify([proc(501, [], None, readable=False)])
-        self.assertEqual(out.state, rs.UNKNOWN)
-        self.assertEqual([p.pid for p in out.unresolved], [501])
-
-    def test_no_matching_identity_is_a_confirmed_absence(self):
-        out = self.classify([proc(601, ['/usr/bin/blender', '-b']), proc(602, ['/usr/bin/bash'])])
-        self.assertEqual(out.state, rs.ABSENT)
-        self.assertEqual(out.unresolved, [])
-
-
 class EligibilityTests(unittest.TestCase):
-    def decide(self, processes, measured=MEASURED):
-        detection = rs.classify_processes(processes, POLICY['strata_identity'])
-        return rs.eligibility(POLICY, detection, measured)
+    def decide(self, measured=MEASURED):
+        return rs.eligibility(POLICY, measured)
 
-    def test_strata_present_excludes_nvidia_but_keeps_both_hip_devices(self):
-        allowed, rejected = self.decide([proc(1, ['/opt/Strata/build-x/strata'])])
+    def test_live_memory_not_external_process_identity_controls_eligibility(self):
+        allowed, rejected = self.decide()
         self.assertEqual(sorted(d.bdf for d, _, _ in allowed), ['0000:03:00.0', '0000:07:00.0'])
         reason = dict((d.bdf, r) for d, r in rejected)['0000:04:00.0']
-        self.assertIn('excluded unless Strata is confirmed absent', reason)
+        self.assertIn('below', reason)
 
-    def test_strata_unknown_also_excludes_nvidia(self):
-        allowed, _ = self.decide([proc(1, [], None, readable=False)])
-        self.assertEqual([d.bdf for d, _, _ in allowed], ['0000:03:00.0', '0000:07:00.0'])
-
-    def test_confirmed_absence_allows_optix_when_memory_passes(self):
+    def test_optix_allowed_when_memory_passes(self):
         measured = dict(amd=MEASURED['amd'], nvidia=[dict(index=0, bdf='0000:04:00.0', name='RTX', free_mib=12000, total_mib=16376)])
-        allowed, rejected = self.decide([], measured)
+        allowed, rejected = self.decide(measured)
         self.assertEqual(sorted(d.bdf for d, _, _ in allowed), ['0000:03:00.0', '0000:04:00.0', '0000:07:00.0'])
         self.assertIn('eligible', dict((d.bdf, reason) for d, reason, _ in allowed)['0000:04:00.0'])
 
     def test_low_free_memory_rejects_a_device(self):
         measured = dict(amd=[dict(index=0, bdf='0000:03:00.0', name='R9700 0', free_mib=900),
                              dict(index=1, bdf='0000:07:00.0', name='R9700 1', free_mib=7687)], nvidia=[])
-        allowed, rejected = self.decide([], measured)
+        allowed, rejected = self.decide(measured)
         self.assertEqual([d.bdf for d, _, _ in allowed], ['0000:07:00.0'])
-        self.assertIn('below the 4096 MiB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
+        self.assertIn('below the 4096 MB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
 
     def test_repository_policy_uses_512_threshold_for_enabled_devices(self):
-        config = json.loads((Path(__file__).resolve().parents[1] / 'config' / 'render_policy.json').read_text())
-        self.assertNotIn('min_free_mib', config['render'])  # Floors are per-device in config v4.
+        config = json.loads((Path(__file__).resolve().parent / 'fixtures' / 'render_policy.json').read_text())
+        self.assertNotIn('min_free_mib', config['render'])  # Floors are per-device in config v5.
         enabled = [d for d in config['devices'] if d['enabled']]
         self.assertEqual(len(enabled), 3)
         self.assertTrue(all(d['min_free_mib'] == 512 for d in enabled))
@@ -116,23 +58,20 @@ class EligibilityTests(unittest.TestCase):
         measured = dict(amd=[dict(bdf='0000:03:00.0', free_mib=511),
                              dict(bdf='0000:07:00.0', free_mib=512)],
                         nvidia=[dict(bdf='0000:04:00.0', free_mib=512)])
-        allowed, rejected = rs.eligibility(config, rs.Detection(rs.ABSENT), measured)
+        allowed, rejected = rs.eligibility(config, measured)
         self.assertEqual({d.bdf for d, _, _ in allowed}, {'0000:07:00.0', '0000:04:00.0'})
-        self.assertIn('below the 512 MiB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
-        for state in (rs.PRESENT, rs.UNKNOWN):
-            allowed, _ = rs.eligibility(config, rs.Detection(state), measured)
-            self.assertEqual({d.bdf for d, _, _ in allowed}, {'0000:07:00.0', '0000:04:00.0'})
+        self.assertIn('below the 512 MB threshold', dict((d.bdf, r) for d, r in rejected)['0000:03:00.0'])
 
     def test_vendor_enumeration_and_policy_disable_are_explicit(self):
         measured = dict(amd=[d for d in MEASURED['amd'] if d['bdf'] != '0000:03:00.0'], nvidia=MEASURED['nvidia'])
-        allowed, rejected = self.decide([], measured)
+        allowed, rejected = self.decide(measured)
         reasons = dict((d.bdf, r) for d, r in rejected)
         self.assertIn('vendor enumeration does not list PCI 0000:03:00.0', reasons['0000:03:00.0'])
         self.assertIn('disabled by policy', reasons['0000:7e:00.0'])
 
     def test_nvidia_eight_digit_domain_is_normalized(self):
         measured = dict(amd=MEASURED['amd'], nvidia=[dict(index=0, bdf=rs.normalize_bdf('00000000:04:00.0'), name='RTX', free_mib=9000)])
-        allowed, _ = self.decide([], measured)
+        allowed, _ = self.decide(measured)
         self.assertIn('0000:04:00.0', [d.bdf for d, _, _ in allowed])
         with self.assertRaises(ValueError):
             rs.normalize_bdf('not-a-bdf')
@@ -211,8 +150,7 @@ class ManifestTests(unittest.TestCase):
         # A run stopped mid-batch leaves a manifest whose frame a later worker re-rendered,
         # so a collision is recorded and one copy kept rather than aborting the merge.
         a = self.manifest([self.frame(1)], 'w0'); b = self.manifest([self.frame(1)], 'w1')
-        detection = rs.Detection(rs.ABSENT)
-        merged = rs.merge_manifests([a, b], 'scene.blend', [], detection, POLICY)
+        merged = rs.merge_manifests([a, b], 'scene.blend', [], POLICY)
         self.assertEqual(len(merged['frames']), 1)
         self.assertEqual([d['frame_id'] for d in merged['duplicate_frames']], [1])
         self.assertEqual(merged['duplicate_frames'][0]['kept'], 'w0')
@@ -222,14 +160,13 @@ class ManifestTests(unittest.TestCase):
         here = dict(self.frame(4)); here['path'] = __file__
         gone = dict(self.frame(4)); gone['path'] = str(Path('/definitely/not/here.png'))
         merged = rs.merge_manifests([self.manifest([gone], 'old'), self.manifest([here], 'new')],
-                                    'scene.blend', [], rs.Detection(rs.ABSENT), POLICY)
+                                    'scene.blend', [], POLICY)
         self.assertEqual(merged['frames'][0]['worker'], 'new')
 
     def test_merge_orders_by_canonical_frame_id(self):
         a = self.manifest([self.frame(3), self.frame(1)], 'w0'); b = self.manifest([self.frame(2)], 'w1')
-        merged = rs.merge_manifests([a, b], 'scene.blend', [], rs.Detection(rs.PRESENT), POLICY)
+        merged = rs.merge_manifests([a, b], 'scene.blend', [], POLICY)
         self.assertEqual([f['frame_id'] for f in merged['frames']], [1, 2, 3])
-        self.assertEqual(merged['strata']['state'], 'present')
 
     def test_frame_range_parsing(self):
         self.assertEqual(rs.parse_frames('1-3,7,5-6'), [1, 2, 3, 5, 6, 7])

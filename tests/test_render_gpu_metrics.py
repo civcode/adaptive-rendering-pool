@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from showcase.render_gpu_metrics import sample_bdf
+from arp.render_gpu_metrics import sample_bdf
 
 
 class MetricsTests(unittest.TestCase):

@@ -4,15 +4,14 @@ import time
 import unittest
 from pathlib import Path
 
-from showcase import render_scheduler as rs
-from showcase.render_elastic import WorkerAdmission
-from showcase.render_pool_host import arp_layout_policy, SafetyWatch
+from arp import render_scheduler as rs
+from arp.render_elastic import WorkerAdmission
+from arp.render_pool_host import arp_layout_policy, SafetyWatch
 from tests.arp_sim import A, N, FLOOR, Harness, Safety, opts
 
 NV_FLOOR = 512 * 2**20
 POLICY = {'devices': [dict(name='HIP', bdf=A, backend='HIP', vendor='amd'),
-                      dict(name='OptiX', bdf=N, backend='OPTIX', vendor='nvidia',
-                           excluded_when=['strata_present_or_unknown'])]}
+                      dict(name='OptiX', bdf=N, backend='OPTIX', vendor='nvidia')]}
 
 
 class MixedTests(unittest.TestCase):
@@ -40,35 +39,25 @@ class MixedTests(unittest.TestCase):
             return dict(started=start, finished=time.monotonic(),
                         inventory={N: dict(uuid='fake-stable', free_bytes=free(N))},
                         compute_processes={N: live})
-        def probe(policy, state, minimum, note):
+        def probe(policy, minimum, note):
             return {d.bdf: (d, {'free_mib': 10000}) for d in map(rs.Device.from_config, policy['devices'])}, {}
-        obs = iter([h.engine(10), h.engine(20), rs.Detection(rs.ABSENT), rs.Detection(rs.UNKNOWN)])
-        def detect(_):
-            if not h.workers_by_bdf(N):
-                return h.engine(9)
-            value = next(obs, None)
-            if value is None:
-                raise OSError('observer failed')
-            return value
         class SimSafety(Safety):
             def check(self, devices):
                 return 'simulated NVRM Xid' if fault and h.workers_by_bdf(N) else None
         ledger, s = h.run(opts(layout=layout), free, n=60, process_probe=h.processes,
-                          policy=POLICY, device_probe=probe, detect=detect, nvidia_probe=nv,
+                          policy=POLICY, device_probe=probe, nvidia_probe=nv,
                           admission_obj=c, safety=SimSafety())
         self.assertTrue(all(w.process.returncode is not None for w in h.spawned))
         self.assertFalse(ledger.leases)
         return h, ledger, s
 
-    def test_scoped_policy_does_not_change_legacy_nvidia_exclusion(self):
+    def test_scoped_policy_preserves_explicit_gpu_selection(self):
         measurements = {'nvidia': [{'bdf': N, 'free_mib': 10000, 'unit': 'MiB'}]}
-        for state in (rs.PRESENT, rs.UNKNOWN, rs.ABSENT):
-            d = rs.Detection(state)
-            allowed, _ = rs.eligibility(POLICY, d, measurements)
-            self.assertEqual(bool(allowed), state == rs.ABSENT)
-            self.assertTrue(rs.eligibility(arp_layout_policy(POLICY, {N}), d, measurements)[0])
+        allowed, _ = rs.eligibility(arp_layout_policy(POLICY, {N}), measurements)
+        self.assertEqual([d.bdf for d, _, _ in allowed], [N])
+        self.assertFalse(rs.eligibility(arp_layout_policy(POLICY, {A}), measurements)[0])
 
-    def test_observer_failure_and_separate_memory_calibration(self):
+    def test_separate_memory_calibration(self):
         h, ledger, s = self.run_mixed()
         self.assertIsNone(s['stop'])
         self.assertEqual({r['backend'] for r in ledger.done.values()}, {'HIP', 'OPTIX'})
@@ -78,7 +67,6 @@ class MixedTests(unittest.TestCase):
         start = next(e for e in events if e['action']=='spawn' and e['bdf']==A)
         self.assertEqual(start['estimated_worker_bytes'], 0)
         self.assertTrue(any(e['action']=='memory-estimate' and e['bdf']==N and e['seconds']<start['seconds'] for e in events))
-        self.assertIn(rs.UNKNOWN, {x['state'] for x in s['strata_history']})
 
     def test_optix_refusals_do_not_interrupt_healthy_peer(self):
         for kind, frame in [('launch-preflight', None), ('batch-preflight', None),

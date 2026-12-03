@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adaptive-rendering-pool"
+version = "0.1.0.dev0"
+description = "Resource-adaptive Blender Cycles rendering on Linux"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["Pillow>=10.2"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
+
+[project.scripts]
+arp = "arp.entrypoint:main"
+arp-watchdog = "arp.render_pool_watchdog:main"
+
+[tool.setuptools]
+packages = ["arp"]
+
+[tool.setuptools.package-data]
+arp = ["default_policy.json"]

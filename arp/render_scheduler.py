@@ -1,16 +1,10 @@
-"""Resource-aware render scheduling: Strata-aware device eligibility and work units.
-
-Pure logic plus narrow host probes. Process identity comes from configured exact
-paths and arguments, never from a guessed process name. The telemetry monitor is
-explicitly separated from the inference engine.
-"""
+"""Resource-aware device eligibility and frame work units."""
 import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-PRESENT, ABSENT, UNKNOWN = 'present', 'confirmed_absent', 'unknown'
 BDF = re.compile(r'^([0-9a-f]{1,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-9])$')
 
 
@@ -29,106 +23,13 @@ class Device:
     vendor: str
     min_free_mib: int
     enabled: bool = True
-    excluded_when: tuple = ()
     note: str = ''
 
     @staticmethod
     def from_config(raw):
         return Device(raw['name'], normalize_bdf(raw['bdf']), raw['backend'], raw['vendor'],
                       int(raw.get('min_free_mib', 512)), bool(raw.get('enabled', True)),
-                      tuple(raw.get('excluded_when', ())), raw.get('note', ''))
-
-
-@dataclass
-class ProcessInfo:
-    pid: int
-    argv: list
-    exe: str | None
-    readable: bool = True
-    unreadable_reason: str = ''
-
-
-@dataclass
-class Detection:
-    state: str
-    engine: list = field(default_factory=list)
-    monitor: list = field(default_factory=list)
-    unresolved: list = field(default_factory=list)
-    scanned_processes: int = 0
-    evidence: list = field(default_factory=list)
-
-    @property
-    def eligible_for_nvidia(self):
-        return self.state == ABSENT
-
-
-def _fnmatch(pattern, path):
-    import fnmatch
-    return fnmatch.fnmatch(path, pattern)
-
-
-def classify_processes(processes, identity):
-    """Classify processes as engine, telemetry monitor or unrelated, using config identity.
-
-    Script identity is matched against every argv entry and the executable link,
-    because an engine is commonly launched as `python <script>` or `venv/bin/python
-    serve/server.py --engine strata`.
-    """
-    servers = identity.get('engine_servers', [])
-    executables = identity.get('engine_executables', [])
-    markers = identity.get('engine_arg_markers', [])
-    monitors = identity.get('telemetry_monitor_paths', [])
-    out = Detection(ABSENT)
-    for p in processes:
-        out.scanned_processes += 1
-        if not p.readable:
-            out.unresolved.append(p); continue
-        candidates = list(p.argv) + ([p.exe] if p.exe else [])
-        if any(_fnmatch(pattern, candidate) for pattern in monitors for candidate in candidates):
-            out.monitor.append(p); continue
-        native = any(_fnmatch(pattern, candidate) for pattern in executables for candidate in candidates)
-        server_specs = [s for s in servers if any(_fnmatch(s['path'], candidate) for candidate in candidates)]
-        server_ok = any(all(any(token == argument for argument in p.argv) for token in s.get('required_args', ()))
-                        for s in server_specs)
-        marker = any(marker_text in ' '.join(p.argv) for marker_text in markers)
-        if native or server_ok or marker:
-            out.engine.append(p)
-            out.evidence.append('pid %d engine identity: %s' % (p.pid, ' '.join(p.argv)[:160] or p.exe or 'unreadable name'))
-        elif server_specs:
-            out.unresolved.append(p)
-            out.evidence.append('pid %d matches an engine path but not its engine arguments' % p.pid)
-    if out.engine: out.state = PRESENT
-    elif out.unresolved: out.state = UNKNOWN
-    else: out.state = ABSENT
-    return out
-
-
-def scan_processes(proc_root='/proc'):
-    """Read-only /proc scan. Unreadable entries are reported, not assumed absent."""
-    out = []
-    try:
-        entries = sorted(int(x) for x in os.listdir(proc_root) if x.isdigit())
-    except OSError as error:
-        return [], 'cannot list %s: %s' % (proc_root, error)
-    for pid in entries:
-        argv, exe, readable, reason = [], None, True, ''
-        try:
-            with open('%s/%d/cmdline' % (proc_root, pid), 'rb') as handle:
-                argv = [x for x in handle.read().split(b'\0') if x]
-            argv = [x.decode('utf-8', 'replace') for x in argv]
-        except FileNotFoundError:
-            # Process exited between directory enumeration and read.
-            if not os.path.exists('%s/%d' % (proc_root, pid)):
-                continue
-            readable = False; reason = 'cmdline vanished'
-        except OSError as error:
-            readable = False; reason = 'cmdline: %s' % error
-        try:
-            exe = os.readlink('%s/%d/exe' % (proc_root, pid))
-        except OSError as error:
-            if not argv: reason += ' exe: %s' % error
-        out.append(ProcessInfo(pid, argv, exe, readable, reason))
-    return out, ''
+                      raw.get('note', ''))
 
 
 def amd_measurements(run=subprocess.run):
@@ -169,29 +70,32 @@ def measure_devices(amd=None, nvidia=None, run=subprocess.run):
     return devices
 
 
-def eligibility(policy, detection, measurements):
+def eligibility(policy, measurements):
     """Decide which configured devices may render, with an explicit reason each."""
     allowed, rejected = [], []
-    state = detection.state
     for raw in policy['devices']:
         device = Device.from_config(raw)
-        found = next((d for d in measurements.get(device.vendor, []) if d['bdf'] == device.bdf), None)
+        matches = [d for d in measurements.get(device.vendor, []) if d['bdf'] == device.bdf]
+        if len(matches) > 1:
+            rejected.append((device, 'vendor enumeration did not identify PCI uniquely')); continue
+        found = matches[0] if matches else None
         if found is None:
             rejected.append((device, 'vendor enumeration does not list PCI %s' % device.bdf)); continue
         if not device.enabled:
             rejected.append((device, 'disabled by policy: %s' % (device.note or 'no note'))); continue
-        if state != ABSENT and 'strata_present_or_unknown' in device.excluded_when:
-            rejected.append((device, 'Strata is %s and this device is excluded unless Strata is confirmed absent' % state)); continue
         if found.get('free_mib') is None:
             rejected.append((device, 'vendor tool did not report free memory')); continue
         value = found['free_mib']
-        unit = found.get('unit', 'MiB')
+        expected_unit = 'MB' if device.vendor == 'amd' else 'MiB'
+        unit = found.get('unit', expected_unit)
+        if unit != expected_unit:
+            rejected.append((device, 'invalid vendor memory unit')); continue
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not __import__('math').isfinite(value) or value < 0:
             rejected.append((device, 'invalid free memory measurement')); continue
         if value < device.min_free_mib:
             rejected.append((device, 'free memory %d %s is below the %d %s threshold' % (value, unit, device.min_free_mib, unit))); continue
-        allowed.append((device, 'eligible: %s backend, %d %s free, Strata %s' %
-                        (device.backend, value, unit, state), found))
+        allowed.append((device, 'eligible: %s backend, %d %s free' %
+                        (device.backend, value, unit), found))
     return allowed, rejected
 
 
@@ -286,7 +190,7 @@ def verify_manifest(manifest, expected, width, height):
     return problems
 
 
-def merge_manifests(manifests, scene, device_summary, detection, policy):
+def merge_manifests(manifests, scene, device_summary, policy):
     """Combine worker manifests. A stopped run can leave a manifest whose frames were
     re-rendered by a later worker, so a duplicate is resolved by keeping the copy whose
     file actually exists, and the collision is recorded rather than treated as fatal."""
@@ -306,8 +210,6 @@ def merge_manifests(manifests, scene, device_summary, detection, policy):
                 frames[frame_id] = frame
     ordered = [frames[k] for k in sorted(frames)]
     return dict(schema='render-batch-1', scene=scene, policy=policy.get('policy_version'),
-                strata=dict(state=detection.state, evidence=detection.evidence[:12],
-                            engine=[p.pid for p in detection.engine], monitor=[p.pid for p in detection.monitor]),
                 devices=device_summary, frames=ordered, duplicate_frames=duplicates,
                 seconds_total=sum(f.get('seconds', 0) for f in ordered),
                 median_seconds_per_frame=sorted(f.get('seconds', 0) for f in ordered)[len(ordered)//2] if ordered else None)

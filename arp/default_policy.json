@@ -1,0 +1,32 @@
+{
+  "policy_version": 5,
+  "note": "Review local GPU candidates before enabling. No workstation-specific devices in the distributed policy.",
+  "devices": [],
+  "arp": {
+    "threads_per_worker": 6,
+    "max_workers_per_gpu": 3,
+    "cpu_admission_threshold_percent": 80,
+    "note": "Stable worker constraints, resource guards and live per-job VRAM calibration. CPU admission inhibits launches only.",
+    "worker_scale_up_delay_seconds": 5,
+    "worker_scale_down_delay_seconds": 3,
+    "gpu_recovery_cooldown_seconds": 30,
+    "gpu_vram_reserve_bytes": 536870912,
+    "worker_vram_estimate_bytes": 0,
+    "min_host_available_ram_mib": 4096
+  },
+  "render": {
+    "width": 1280,
+    "height": 720,
+    "samples": 2,
+    "denoise": "scene"
+  },
+  "scheduling": {
+    "max_frames_per_batch": 4,
+    "target_batch_seconds": 2,
+    "supervisor_poll_interval_seconds": 0.1,
+    "device_poll_interval_seconds": 2,
+    "feedback_interval_seconds": 2,
+    "slot_relaunch_delay_seconds": 2,
+    "cooperative_stop_grace_seconds": 150
+  }
+}
