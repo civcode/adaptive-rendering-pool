@@ -4,6 +4,7 @@ No bpy or hardware dependency; the supervisor injects observations.
 """
 import hashlib
 import json
+import heapq
 import math
 import os
 import time
@@ -46,18 +47,42 @@ class Ledger:
         self.failures = {}
         self.exhausted = set()
         self.retries = retries
+        # Unassigned frames, kept incrementally: a set for membership and counting and a
+        # min-heap (lazy deletion) for lowest-frame-first claims. The supervisor checks
+        # these every poll, so their cost must not grow with the number of done frames.
+        self._open = self.frames - self.done.keys()
+        self._heap = sorted(self._open)
 
     @property
     def pending(self):
-        leased = set().union(*self.leases.values()) if self.leases else set()
-        return sorted(self.frames - self.done.keys() - leased - self.exhausted)
+        """Unassigned frames in order. O(n log n): use pending_count in hot paths."""
+        return sorted(self._open)
+
+    @property
+    def pending_count(self):
+        return len(self._open)
+
+    def _take(self, count):
+        batch = []
+        while self._heap and len(batch) < count:
+            frame = heapq.heappop(self._heap)
+            if frame in self._open:
+                self._open.discard(frame)
+                batch.append(frame)
+        return batch
+
+    def _reopen(self, frames):
+        for frame in frames:
+            if frame not in self._open and frame not in self.done and frame not in self.exhausted:
+                self._open.add(frame)
+                heapq.heappush(self._heap, frame)
 
     def claim(self, worker, desired, active, cap=4, target_seconds=2.0):
         """Grant threads and a bounded batch. Existing grants are never revoked mid-frame."""
         if worker in self.leases:
             raise ValueError('worker already has a lease')
-        pending = self.pending
-        if not pending:
+        open_count = len(self._open)
+        if not open_count:
             return [], 0
         # Thread limits are not reservations of logical CPUs. No aggregate cap.
         threads = int(desired)
@@ -65,8 +90,8 @@ class Ledger:
             return [], 0
         rate = self.rates.get(worker)
         count = min(cap, max(1, int(target_seconds * rate)) if rate else 1,
-                    max(1, math.ceil(len(pending) / max(1, active * 2))))
-        batch = pending[:count]
+                    max(1, math.ceil(open_count / max(1, active * 2))))
+        batch = self._take(count)
         self.leases[worker] = set(batch)
         self.grants[worker] = threads
         return batch, threads
@@ -90,6 +115,7 @@ class Ledger:
                 self.failures[frame] = self.failures.get(frame, 0) + 1
                 if self.failures[frame] > self.retries:
                     self.exhausted.add(frame)
+        self._reopen(remaining)
         return sorted(remaining)
 
 

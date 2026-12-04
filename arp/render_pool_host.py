@@ -293,6 +293,26 @@ def cooperative_exit(worker, returncode):
     return worker.stop_stage > 0 and returncode in (1, 2, -signal.SIGINT, -signal.SIGTERM)
 
 
+def loop_timing_summary(rows, path):
+    """Supervisor loop work per iteration (ms), overall and per third of the run.
+
+    `rows` holds (second, iterations, mean_ms, max_ms) per second since the pool started.
+    A mean that grows from the first to the last third means per-poll work grows with
+    the job, which delays dispatch (report 0020).
+    """
+    if not rows:
+        return dict(path=None)
+    def part(chunk):
+        iterations = sum(r[1] for r in chunk)
+        return dict(seconds=[chunk[0][0], chunk[-1][0]], iterations=iterations,
+                    busy_mean_ms=round(sum(r[1] * r[2] for r in chunk) / iterations, 3),
+                    busy_max_ms=round(max(r[3] for r in chunk), 3))
+    third = max(1, len(rows) // 3)
+    parts = [rows[:third], rows[third:2 * third], rows[2 * third:]]
+    return dict(path=str(path) if path.exists() else None, overall=part(rows),
+                thirds=[part(c) for c in parts if c])
+
+
 def amd_busy_percent(bdf):
     """amdgpu whole-GPU busy percent from sysfs, or None if unreadable or out of range."""
     try:
@@ -427,7 +447,11 @@ def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
 
 
 def collect(worker, ledger, identity, opts, note):
-    """Only records belonging to the current lease and worker may commit."""
+    """Only records belonging to the current lease and worker may commit.
+
+    Returns the frames committed by this call (cost bounded by the worker's lease).
+    """
+    committed = []
     for frame in sorted(ledger.leases.get(worker.key, ())):
         record = read_json(worker.directory / ('record-%05d.json' % frame))
         if record is None:
@@ -445,9 +469,11 @@ def collect(worker, ledger, identity, opts, note):
             record = validate_record(record, worker.directory, identity, opts.width, opts.height)
             ledger.complete(worker.key, record)
             worker.completed += 1
+            committed.append(frame)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError) as exc:
             note('INVALID_FRAME', worker.key, frame, str(exc))
             worker.request_stop('invalid frame')
+    return committed
 
 
 def weighted_observation(window, keys):
@@ -536,6 +562,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     started = time.monotonic()
     started_utc = datetime.now(timezone.utc).isoformat()
     initial_done = len(ledger.done)
+    completed_by_gpu = {}
+    for row in ledger.done.values():
+        completed_by_gpu[row.get('bdf')] = completed_by_gpu.get(row.get('bdf'), 0) + 1
+    # Supervisor loop timing: work per iteration (excluding the poll sleep), per second.
+    loop_timing_path = session/'loop-timing.jsonl'
+    loop_second, loop_busy = None, []
+    loop_summary = []          # (second, iterations, mean_ms, max_ms)
     last_feedback = 0.
     last_devices = 0.
     allowed, gpu_busy = {}, {}
@@ -682,14 +715,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     def collect_owned(worker):
         nonlocal exact_deadline
         was_warmed = worker.completed > 0
-        before = set(ledger.done)
-        collect(worker, ledger, identity, opts, note)
-        new = sorted(set(ledger.done)-before)
+        new = collect(worker, ledger, identity, opts, note)
         if new:
             seconds = time.monotonic()-started
             with completions_path.open('a') as f:
                 for frame in new:
                     row = ledger.done[frame]
+                    completed_by_gpu[row['bdf']] = completed_by_gpu.get(row['bdf'], 0) + 1
                     completion_times.append((seconds, row['bdf'], worker.device.backend.upper()))
                     if power_gate is not None:
                         finished = row.get('finished_monotonic')
@@ -754,8 +786,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
 
     old_signals = {sig: signal.signal(sig, stop_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        while ledger.pending or ledger.leases:
+        while ledger.pending_count or ledger.leases:
             now = time.monotonic()
+            loop_started = now
             for w in workers.values():
                 w.refresh_status()
             # If the process that launched this supervisor disappeared, do not keep rendering as an orphan.
@@ -820,7 +853,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     admission.released(key, time.monotonic())
                     ledger.rates.pop(key, None)
                     expected_exit = cooperative_exit(worker, rc)
-                    if admission.required and (not full_layout_reached or ledger.pending):
+                    if admission.required and (not full_layout_reached or ledger.pending_count):
                         stop = stop or ('required worker lost: ' + key + ' (' + (worker.reason or str(rc)) + ')')
                     if not refused and (failed or not expected_exit):
                         restarts[key] += 1
@@ -848,7 +881,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         ledger.release(key)
                         restarts[key] = 0
             if power_gate is not None:
-                if not ledger.pending:
+                if not ledger.pending_count:
                     for v in power_gate.job_tail(time.monotonic()):
                         event('round-verdict', None, verdict=v.action, gpu=v.bdf, slot=v.key,
                               trial_worker=v.worker, workers_before=v.workers_before, **v.detail)
@@ -856,7 +889,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                for b in admission.layout}
                 counts = {b: len(v) for b, v in live_by_gpu.items()}
                 candidates = []
-                if not power_gate.round_open and ledger.pending:
+                if not power_gate.round_open and ledger.pending_count:
                     for b, ws in live_by_gpu.items():
                         keys = [w.key for w in ws]
                         if (ws and all(w.completed > 0 for w in ws) and b in allowed
@@ -986,13 +1019,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     counts[w.device.bdf]['live'] += 1
                     counts[w.device.bdf]['warmed'] += int(w.completed > 0)
                     counts[w.device.bdf]['stopping'] += int(w.stop_at is not None)
-                for row in ledger.done.values():
-                    if row.get('bdf') in counts:
-                        counts[row['bdf']]['completed'] += 1
+                for b, n in completed_by_gpu.items():
+                    if b in counts:
+                        counts[b]['completed'] = n
                 metrics_context = dict(seconds=now-started, start_utc=started_utc,
                     host_cpu_raw_percent=cpu_raw, cpu_gate=cpu_gate.observation(now),
                     host_available_mib=free_host, completed=len(ledger.done),
-                    pending=len(ledger.pending), devices_state=counts,
+                    pending=ledger.pending_count, devices_state=counts,
                     required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout})
                 metrics_future = (metrics_executor.submit(sample_devices, tuple(admission.layout), nv) if nv
                                   else metrics_executor.submit(sample_devices, tuple(admission.layout)))
@@ -1009,14 +1042,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 scale_ready = (memory_snapshot_ready and sample_now-last_memory_sample <= 5
                                and all(w.name in measured_workers for w in workers.values() if w.completed))
                 decision = admission.decide(sample_now, free_bytes, set(allowed), live,
-                                            len(ledger.pending), scale_ready=scale_ready)
+                                            ledger.pending_count, scale_ready=scale_ready)
                 if (sample_now - last_admission_sample >= 1 or decision.start or
                         decision.retire or decision.interrupt or decision.stop):
                     with admission_path.open('a') as telemetry:
                         telemetry.write(json.dumps(dict(seconds=sample_now-started,
                             free_vram_bytes=free_bytes, live={k: vars(v) for k, v in live.items()},
                             eligible=sorted(set(allowed) & admission.layout.keys()),
-                            pending_frames=len(ledger.pending), decision=vars(decision),
+                            pending_frames=ledger.pending_count, decision=vars(decision),
                             cpu_gate=dict(cpu_gate.observation(sample_now),
                                           feasible_candidate=decision.start is not None),
                             required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
@@ -1029,7 +1062,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     retire_worker(key)
                 if decision.stop:
                     stop = decision.stop
-                elif admission.required and (not full_layout_reached or ledger.pending):
+                elif admission.required and (not full_layout_reached or ledger.pending_count):
                     if decision.retire or decision.interrupt:
                         stop = 'required worker cannot safely stay resident'
                     elif any(b not in allowed for b in admission.layout):
@@ -1113,7 +1146,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                        for k, (_, m) in allowed.items()}), sort_keys=True)+'\n')
                     last_feedback = now
 
-            if ledger.pending and have_snapshot and free_host >= opts.min_host_free_mib:
+            if ledger.pending_count and have_snapshot and free_host >= opts.min_host_free_mib:
                 for key, device in desired.items():
                     if key in workers or now-last_launch.get(key, -1e9) < opts.restart_delay:
                         continue
@@ -1230,6 +1263,16 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             if stop:
                 note('STOP', stop)
                 break
+            busy, second = time.monotonic() - loop_started, int(loop_started - started)
+            if loop_second is not None and second != loop_second and loop_busy:
+                row = (loop_second, len(loop_busy), 1000 * sum(loop_busy) / len(loop_busy), 1000 * max(loop_busy))
+                loop_summary.append(row)
+                with loop_timing_path.open('a') as f:
+                    f.write(json.dumps(dict(second=row[0], iterations=row[1], busy_mean_ms=round(row[2], 3),
+                                            busy_max_ms=round(row[3], 3)), sort_keys=True) + '\n')
+                loop_busy = []
+            loop_second = second
+            loop_busy.append(busy)
             time.sleep(opts.poll)
     finally:
         if nvml is not None:
@@ -1323,7 +1366,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 stop = 'required layout unsatisfied: ' + (stop or 'incomplete frames')
             event('exact-layout-unsatisfied', reason=stop)
     elapsed = time.monotonic()-started
+    if loop_busy and loop_second is not None:
+        loop_summary.append((loop_second, len(loop_busy), 1000 * sum(loop_busy) / len(loop_busy),
+                             1000 * max(loop_busy)))
     return dict(stop=stop, elapsed_seconds=elapsed,
+                supervisor_loop=loop_timing_summary(loop_summary, loop_timing_path),
                 throughput=throughput_summary(completion_times, admission_events, elapsed),
                 worker_runtime=worker_runtime,
                 completed=len(ledger.done), exhausted=sorted(ledger.exhausted),
