@@ -143,9 +143,14 @@ normal final drain.
 - CPU headroom (elastic jobs): besides the rolling host CPU gate (80%), a launch needs
   the projected load to stay below the gate: the latest host CPU (or the 3 s average if
   higher) plus, for the new worker and every worker still starting, the largest mean
-  CPU of any warm worker, all measured from `/proc` like the gate. A round opens only
-  if the projection for all its candidates fits, so identical GPUs stay equal; otherwise
-  it waits (`CPU_ROUND_DEFERRED`). Manifest `cpu_admission`: `headroom_blocked_decisions`,
+  CPU of any warm worker, all measured from `/proc` like the gate. Worker demand counts
+  only readings that begin after the worker's first committed frame (scene loading is a
+  start-up spike). Without a current steady reading the last steady estimate of the job
+  is used, and before any exists, readings including start-up (the estimate errs high).
+  A round opens only if the projection
+  for all its candidates fits, so identical GPUs stay equal; GPUs already capped by the
+  round rule are not candidates and do not count. Otherwise it waits
+  (`CPU_ROUND_DEFERRED`, logged again when the candidate set changes). Manifest `cpu_admission`: `headroom_blocked_decisions`,
   `round_deferrals`, `last_worker_cpu_cores`. CPU temperature is not used.
 - Supervisor loop: per-poll bookkeeping is bounded by the active leases, not by the
   number of finished frames (incremental open-frame set and heap in the ledger;

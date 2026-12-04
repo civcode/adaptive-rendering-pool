@@ -250,5 +250,47 @@ class PowerLifecycleTests(unittest.TestCase):
         self.assertEqual(admission['cpu_admission']['last_worker_cpu_cores'], 6.)
 
 
+    def test_startup_cpu_spike_does_not_count_as_worker_demand(self):
+        test = self
+
+        class SpikySampler:
+            """Workers use 30 cores while loading (before their first frame), then 6."""
+            cpus = set(range(32))
+
+            def sample(self, pids):
+                live = sum(w.process.returncode is None for w in test.spawned)
+                warm = {w.key for w in test.spawned if w.completed > 0}
+                return dict(host_busy=2. + 6. * live, capacity=32, seconds=.5,
+                            demand={k: (6. if k in warm else 30.) for k in pids})
+
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        admission = self.run_pool(options(power_admission=None, gpu_worker_layout={A: 4, B: 4}), power,
+                                  n=120, frame_seconds=.8, rss=lambda process: 1 << 30, sampler=SpikySampler())
+        # Steady demand (6 cores) projects like the test above: three workers, not fewer.
+        self.assertEqual(admission['cpu_admission']['last_worker_cpu_cores'], 6.)
+        self.assertEqual(sum(admission['peak_workers'].values()), 3)
+
+    def test_capped_gpu_does_not_count_towards_round_cpu_projection(self):
+        test = self
+
+        class LoadedSampler:
+            """Each live worker uses 5 of 32 cores (15.6%) on top of a 2-core base."""
+            cpus = set(range(32))
+
+            def sample(self, pids):
+                live = sum(w.process.returncode is None for w in test.spawned)
+                return dict(host_busy=2. + 5. * live, demand={k: 5. for k in pids}, capacity=32, seconds=.5)
+
+        # A saturates with one worker and is capped at 1; B keeps scaling.
+        power = {A: lambda warm: 100. if warm else 20.,
+                 B: lambda warm: 60. + 40. * min(warm, 4)}
+        admission = self.run_pool(options(), power, n=1800, gpu_fps={A: 10., B: 60.}, sampler=LoadedSampler())
+        gate = admission['round_admission']
+        self.assertEqual(gate['caps'].get(A), 1)
+        # After A is capped, 3 workers run (53%): a round for B alone projects 69% and opens;
+        # counting capped A as well would have projected 84% and kept B at 2.
+        self.assertIn([B], [r['candidates'] for r in gate['rounds']])
+        self.assertEqual(admission['peak_workers'][B], 3)
+
 if __name__ == '__main__':
     unittest.main()
