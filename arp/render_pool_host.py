@@ -734,7 +734,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                  start_timeout=power_config.get('start_timeout', 20.),
                                  total_fraction=power_config.get('total_fraction', .5))
                   if power_config and not admission.required else None)
+    seed = dict(getattr(opts, 'worker_seed', None) or {})
+    if power_gate is not None:
+        power_gate.seed = seed
     admission.power_gate = power_gate
+    pressure_gpus = set()          # GPUs where a resource guard retired or interrupted a worker
+    last_membership_change = None
+    profile_tail = None
     rss_probe = rss_probe or process_rss_bytes
     worker_rss_peak = {}           # worker name -> peak RSS bytes this job
     ram_peak_bytes = 0             # largest peak RSS of any warmed worker this job
@@ -773,6 +779,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             f.write(json.dumps(record, sort_keys=True, allow_nan=False)+'\n')
 
     def event(action, worker=None, **extra):
+        nonlocal last_membership_change
         row = dict(seconds=time.monotonic()-started, action=action, **extra)
         if worker is not None:
             row.update(slot=worker.key, worker=worker.name, bdf=worker.device.bdf,
@@ -780,12 +787,30 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         admission_events.append(row)
         note('WORKER_ADMISSION', row)
         if worker is not None and action in ('spawn', 'warm', 'drain', 'interrupt', 'exit'):
+            last_membership_change = time.monotonic() - started
             # Readings from before this change describe another worker count.
             if step_gate is not None:
                 step_gate.membership_changed(worker.device.bdf, time.monotonic())
             if power_gate is not None:
                 power_gate.membership_changed(worker.device.bdf, time.monotonic(),
                                               worker=worker.name, action=action)
+
+    def tail_snapshot():
+        """Layout and steady per-GPU fps when the last frame is handed out (job profiles)."""
+        now = time.monotonic() - started
+        layout = {b: sum(w.device.bdf == b and w.stop_at is None for w in workers.values())
+                  for b in admission.layout}
+        settle = power_gate.settle if power_gate is not None else 5.
+        begin = max(now - 60., (last_membership_change or 0.) + settle)
+        window = [begin, now] if now - begin >= 5. else None
+        fps = {}
+        for b in admission.layout:
+            if window is None:
+                fps[b] = None
+                continue
+            done = sum(1 for t, bdf, _ in completion_times if bdf == b and begin <= t <= now)
+            fps[b] = done / (now - begin)
+        return dict(seconds=now, layout=layout, fps=fps, window=window)
 
     def record_gpu_sample(bdf, at, percent, source, power_w=None):
         # Every raw utilization (and power) sample, with the GPU's live and warm worker
@@ -959,6 +984,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                             refused = False
                         else:
                             capacity_refusals += 1
+                            pressure_gpus.add(worker.device.bdf)
                             worker.reason = 'capacity refusal'
                             admission.refused(key, time.monotonic(),
                                               max(free, launch_headroom.get(worker.name, free)))
@@ -1000,6 +1026,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     else:
                         ledger.release(key)
                         restarts[key] = 0
+            if profile_tail is None and not ledger.pending_count:
+                profile_tail = tail_snapshot()
             if power_gate is not None:
                 if not ledger.pending_count:
                     for v in power_gate.job_tail(time.monotonic()):
@@ -1195,6 +1223,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                             process_memory_ready=memory_snapshot_ready),
                             sort_keys=True)+'\n')
                     last_admission_sample = sample_now
+                for key in (*decision.interrupt, *decision.retire):
+                    if key in workers:
+                        pressure_gpus.add(workers[key].device.bdf)
                 for key in decision.interrupt:
                     retire_worker(key, urgent=True)
                 for key in decision.retire:
@@ -1354,7 +1385,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                             launch_opts.gpu_uuid = nv_uuids[device.bdf]
                         workers[key] = launch(launch_opts, scene, key, device, cap, identity, session, lock_fd, note)
                         launch_headroom[workers[key].name] = free_before_launch
-                        if power_gate is not None and sharing:
+                        if power_gate is not None and not power_gate.seeding(device.bdf, sharing):
                             power_gate.started(device.bdf, key, workers[key].name, check_time)
                         event('spawn', workers[key], threads=cap,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
@@ -1551,7 +1582,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                            sampled_blocked_decisions=cpu_gate_samples,
                            headroom_blocked_decisions=cpu_headroom_blocked,
                            round_deferrals=cpu_round_deferrals,
-                           last_worker_cpu_cores=last_worker_cpu),
+                           last_worker_cpu_cores=last_worker_cpu,
+                           steady_worker_cpu_cores=last_steady_cpu),
+                    seed=seed, profile_tail=profile_tail, pressure_gpus=sorted(pressure_gpus),
                     telemetry=str(admission_path) if admission_path.exists() else None,
                     metrics=str(metrics_path) if metrics_path.exists() else None,
                     cpu_samples=str(cpu_samples_path) if cpu_samples_path.exists() else None,
@@ -1579,6 +1612,107 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     host_ram=dict(worker_peak_rss_bytes=ram_peak_bytes,
                                   per_worker_peak_rss_bytes=dict(worker_rss_peak)),
                     unconfirmed_releases=sorted(admission.await_release)))
+
+
+def nearest_disk_free(path):
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def default_free_vram(policy):
+    vendors = {d['bdf']: d.get('vendor') for d in policy['devices']}
+
+    def free(bdf):
+        if vendors.get(bdf) == 'nvidia':
+            entry = query_inventory().get(bdf)
+            return entry.get('free_bytes') if isinstance(entry, dict) else None
+        return hip_free_bytes(bdf)
+    return free
+
+
+def prepare_profile(opts, policy, scene, out, effective, discovery, identity_id, frames, admission,
+                    sampler=None, memory=host_free_mib, free_vram=None, disk_free=None,
+                    sleep=time.sleep, seconds=None):
+    """Look up a job profile and plan this run's seed and ceilings.
+
+    Returns (state, admission): `state` goes into the manifest as `job_profile` and
+    feeds the record written after the run; `admission` carries the per-GPU ceilings.
+    Raises ValueError when the run must not start (storage, or `require` without profile).
+    """
+    from arp import job_profiles as jp
+    mode = getattr(opts, 'profile', 'off')
+    if mode == 'off':
+        return dict(mode='off'), admission
+    store = jp.ProfileStore(getattr(opts, 'profile_store', None))
+    key = jp.job_key(scene, getattr(opts, 'profile_key', None))
+    match = jp.match_key(effective, discovery, policy, admission.layout)
+    ceilings = dict(admission.layout)
+    notes = []
+    kind, path, record, rejected = store.lookup(key, match, identity_id, notes)
+    state = dict(mode=mode, store=str(store.root), job_key=key, match_key=match, lookup=kind,
+                 record=str(path) if path else None, rejected=rejected, ceilings=ceilings,
+                 reconverge=bool(getattr(opts, 'reconverge', False)), required=admission.required,
+                 notes=notes, plan=None, preflight=None)
+    if mode == 'require' and record is None:
+        raise ValueError('no usable job profile for ' + key + ' (--profile require)')
+    if record is None or admission.required or state['reconverge']:
+        state['record_data'] = None
+        return state, admission
+    plan = jp.plan(record, match, ceilings)
+    base = jp.sample_base_load(sampler or CpuSampler(), memory, free_vram or default_free_vram(policy),
+                               sorted(admission.layout),
+                               disk_free or (lambda: nearest_disk_free(out)),
+                               seconds=jp.PREFLIGHT_SECONDS if seconds is None else seconds, sleep=sleep)
+    params = dict(reserve_bytes={b: admission.reserve_for(b) for b in admission.layout},
+                  min_host_free_mib=opts.min_host_free_mib, cpu_threshold=opts.cpu_admission_threshold,
+                  frames=len(frames), storage_floor_bytes=int(opts.profile_storage_floor_gib * (1 << 30)))
+    check = jp.preflight(plan, record, base, params)
+    state.update(plan=plan, preflight=dict(check, base=base), record_data=record)
+    if not check['storage_ok']:
+        row = next(r for r in check['checks'] if r['resource'] == 'storage')
+        raise ValueError('not enough free storage for this job (profile estimate): free %d bytes, need %d'
+                         % (row['free_bytes'], row['required_bytes']))
+    seed = check['seed']
+    ceiling = {b: (plan['ceiling'][b] if plan['ceiling'][b] is None else max(plan['ceiling'][b], seed[b]))
+               for b in seed}
+    state['seed'], state['ceiling'] = seed, ceiling
+    planned = copy(opts)
+    planned.gpu_worker_layout = ceiling
+    planned.require_layout = False
+    return state, configured_admission(planned, policy)
+
+
+def write_profile(opts, state, summary, ledger, session, out, identity_id, complete):
+    """After a complete run: write this run's profile record. Returns its path or None."""
+    from arp import job_profiles as jp
+    if state.get('mode', 'off') == 'off' or not complete:
+        return None
+    sizes = []
+    for record in ledger.done.values():
+        try:
+            sizes.append(os.path.getsize(record['path']))
+        except (OSError, KeyError, TypeError):
+            pass
+    session_bytes = 0
+    for root, _, files in os.walk(session):
+        for name in files:
+            try:
+                session_bytes += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    storage = dict(bytes_per_frame=(sum(sizes) / len(sizes) if sizes else None), session_bytes=session_bytes)
+    admission_summary = summary.get('worker_admission') or {}
+    record = jp.build_record(state['job_key'], state['match_key'], identity_id, admission_summary,
+                             state.get('plan'), state['ceilings'], state['required'],
+                             state.get('record_data'), opts.profile_drift_percent, storage,
+                             str(out/'manifest.json'))
+    path = jp.ProfileStore(state['store']).write(record)
+    state['written'] = str(path)
+    state['written_layout'], state['written_states'] = record['layout'], record['converged']
+    state['drift'] = record['drift']
+    return path
 
 
 LOCK_PATH = Path.home()/'.cache/arp/render-pool.lock'
@@ -1700,8 +1834,14 @@ def main(argv=None):
             identity = inputs.snapshot(settings)
             if identity['files'] != checked['files'] or inputs.discovery() != discovery:
                 raise ValueError('render inputs changed before dispatch')
+            # After the identity (which records the requested layout): a job profile may
+            # seed the run with an earlier layout and set per-GPU ceilings.
+            profile_state, admission = prepare_profile(opts, policy, scene, out, effective, discovery,
+                                                       identity['id'], frames, admission)
+            require_fresh_output()
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc
+        opts.worker_seed = profile_state.get('seed')
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise SystemExit('use a new empty output directory (ARP does not resume)')
@@ -1719,6 +1859,18 @@ def main(argv=None):
                 log.flush()
             note('EFFECTIVE_ARP', json.dumps(effective, sort_keys=True))
             note('ASSET_INSPECTION_SECONDS', round(asset_seconds, 6))
+            for item in profile_state.get('notes', ()):
+                note(*item)
+            if profile_state['mode'] != 'off':
+                note('PROFILE_MATCH', dict(job_key=profile_state['job_key'], lookup=profile_state['lookup'],
+                                           record=profile_state['record'], rejected=profile_state['rejected']))
+                if profile_state.get('preflight') is not None:
+                    pre = profile_state['preflight']
+                    note('PROFILE_PREFLIGHT', dict(fits=pre['fits'], planned=pre['planned'], seed=pre['seed'],
+                                                   checks=pre['checks']))
+                if profile_state.get('seed'):
+                    note('PROFILE_SEEDED', dict(seed=profile_state['seed'], ceiling=profile_state['ceiling'],
+                                                source=profile_state['plan']['source']))
             ledger = Ledger(frames, retries=0)  # Unknown worker failures stop; capacity refusals requeue separately.
             if os.sched_getaffinity(0) != initial_cpus:
                 raise SystemExit('unexpected CPU affinity change before worker launch; inspect launch environment')
@@ -1747,9 +1899,20 @@ def main(argv=None):
                 finalize_seconds=(wall - (pool_started - main_started) - summary['elapsed_seconds']
                                   if 'elapsed_seconds' in summary else None),
                 fps_wall=round(len(ledger.done) / wall, 4) if ledger.done and wall > 0 else None)
+            try:
+                profile_path = write_profile(opts, profile_state, summary, ledger, session, out,
+                                             identity['id'], complete)
+                if profile_path is not None:
+                    note('PROFILE_WRITTEN', dict(path=str(profile_path), layout=profile_state['written_layout'],
+                                                 converged=profile_state['written_states'],
+                                                 drift=profile_state['drift']))
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                profile_state['write_error'] = str(exc)
+                note('PROFILE_WRITE_FAILED', str(exc))
+            job_profile = {k: v for k, v in profile_state.items() if k != 'record_data'}
             manifest = dict(schema='arp-3', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
                             frames_expected=len(frames), complete=complete, asset_inspection_seconds=asset_seconds,
-                            **summary)
+                            job_profile=job_profile, **summary)
             atomic_json(session/'manifest.json', manifest)
             atomic_json(out/'manifest.json', manifest)
             note('COMPLETE' if complete else 'INCOMPLETE', summary)

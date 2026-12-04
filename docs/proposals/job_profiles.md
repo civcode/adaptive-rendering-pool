@@ -1,6 +1,8 @@
 # Proposal: job profiles — reuse a converged worker layout
 
-Status: concept accepted, not implemented. Human User request and decisions 2026-12-04.
+Status: implemented on `fix/denoise-device` (`arp/job_profiles.py`), pending native
+validation (handoff 0024). Human User request and decisions 2026-12-04. Differences from
+the first draft are listed under "Implementation notes" at the end.
 
 ## Why
 
@@ -251,3 +253,24 @@ CPU, RAM or VRAM pressure on the workstation stays off limits.
 2. Lower-bound GPUs: a seeded run continues rounds up to the policy ceiling (8).
 3. Store: per user in `~/.local/state/arp/profiles` (override `--profile-store`);
    nothing is written next to the scene.
+
+## Implementation notes
+
+- **Exact vs related** is reported (`job_profile.lookup`) but both are handled the same:
+  the drift check always runs. The identity includes the frame range, so the same scene
+  with other frames is a related match.
+- **Match key**: render settings, threads per worker, Blender version and build hash, HIP
+  runtime folder, and per GPU vendor, backend and policy name. Driver versions and total
+  VRAM are not read by ARP today and are not part of it.
+- **`user` state** (from `--gpu-worker-counts`) is treated as a lower bound: a later
+  elastic run seeds that layout and rounds continue above it.
+- **Drift** is computed from the steady part of the run when the last frame is handed
+  out (fps per worker over up to 60 s after the last worker change plus settle),
+  not after the first window; it only affects the record that is written.
+- **Tail layout**: the record's layout is the number of running workers per GPU when
+  the last frame is handed out. Guard interventions (VRAM retire or interrupt, capacity
+  refusal) mark that GPU `limited`.
+- **Preflight** samples for 10 s before any worker starts, while the pool lock is held.
+  A preflight that shrinks the seed keeps the planned ceiling, so rounds can grow back.
+- Profiles are skipped for `--dry-run`; a failure to write a record is noted
+  (`PROFILE_WRITE_FAILED`) and never fails the job.

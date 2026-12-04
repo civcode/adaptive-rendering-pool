@@ -139,6 +139,15 @@ def build_parser():
                         help='optional per-worker VRAM lower-bound estimate in MiB (fractional allowed; config default 0, learn from usage)')
     safety.add_argument('--min-host-available-ram-mib', dest='min_host_free_mib', type=int,
                         help='minimum host available RAM in MiB (minimum/config default 4096)')
+    profile = p.add_argument_group('job profiles (reuse the layout of earlier runs of the same job)')
+    profile.add_argument('--profile', choices=['auto', 'off', 'require'],
+                         help='auto (default): use a matching profile if one fits; off: ignore and write none; '
+                              'require: stop if no usable profile exists')
+    profile.add_argument('--profile-key', help='explicit job name for profiles (default: scene folder and file '
+                                               'name without a trailing _vN/-vN/.vN version marker)')
+    profile.add_argument('--profile-store', help='profile folder (default ~/.local/state/arp/profiles)')
+    profile.add_argument('--reconverge', action='store_true',
+                         help='ignore the stored layout for this run (still write a new profile)')
     p.add_argument('--dry-run', action='store_true',
                    help='inspect dependencies and live GPU candidates without rendering or creating output')
     return p
@@ -147,7 +156,7 @@ def build_parser():
 # Job keys mirror public CLI options with underscores. Application policy and
 # invocation controls (--config, --job-config, --dry-run, --help) remain CLI-only.
 JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise', 'denoise_device',
-               'gpu_worker_limits', 'gpu_worker_counts'}
+               'gpu_worker_limits', 'gpu_worker_counts', 'profile', 'profile_key', 'profile_store'}
 JOB_INTEGERS = {'width', 'height', 'samples', 'threads_per_worker', 'min_host_available_ram_mib'}
 JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent', 'worker_admission_power_threshold_percent',
                'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds',
@@ -199,7 +208,7 @@ def job_arguments(path, parser):
             continue
         if key in JOB_STRINGS:
             value = checked_string(key, value)
-            if key in ('scene', 'output_dir') or (key == 'blender' and '/' in value):
+            if key in ('scene', 'output_dir', 'profile_store') or (key == 'blender' and '/' in value):
                 value = job_path(value)
         elif key in JOB_INTEGERS:
             if type(value) is not int:
@@ -337,7 +346,8 @@ def resolve(a):
                      'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib',
                      'hip_runtime_library_dir', 'power_admission_threshold_percent', 'power_admission_window_seconds',
                      'power_admission_settle_seconds', 'power_admission_utilization_percent',
-                     'power_admission_min_utilization_rise_points'}, 'arp')
+                     'power_admission_min_utilization_rise_points', 'profile_drift_percent',
+                     'profile_storage_floor_gib'}, 'arp')
     a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
@@ -422,7 +432,7 @@ def resolve(a):
         raise ValueError('denoise must be scene, on or off')
     if any(v not in ('scene', 'gpu', 'cpu') for v in (a.denoise_device, defaults['denoise_device'])):
         raise ValueError('denoise-device must be scene, gpu or cpu')
-    window = arp.get('power_admission_window_seconds', 10)
+    window = arp.get('power_admission_window_seconds', 20)
     settle = arp.get('power_admission_settle_seconds', 5)
     util_limit = arp.get('power_admission_utilization_percent', 90)
     util_rise = arp.get('power_admission_min_utilization_rise_points', 2)
@@ -458,6 +468,18 @@ def resolve(a):
         raise ValueError('worker-step-seconds must be within 0..3600 seconds')
     if a.fps is not None and a.fps <= 0:
         raise ValueError('output-fps must be positive')
+    a.profile = a.profile if a.profile is not None else 'auto'
+    if a.profile not in ('auto', 'off', 'require'):
+        raise ValueError('profile must be auto, off or require')
+    if a.profile_key is not None and (not a.profile_key.strip() or '\x00' in a.profile_key):
+        raise ValueError('profile-key must be a nonempty string')
+    drift = arp.get('profile_drift_percent', 25)
+    floor = arp.get('profile_storage_floor_gib', 50)
+    if type(drift) not in (int, float) or not math.isfinite(drift) or not 0 < drift <= 100:
+        raise ValueError('arp.profile_drift_percent must be within 0..100')
+    if type(floor) not in (int, float) or not math.isfinite(floor) or floor < 0:
+        raise ValueError('arp.profile_storage_floor_gib must be a finite number >= 0')
+    a.profile_drift_percent, a.profile_storage_floor_gib = float(drift), float(floor)
     a.requested_reserve_bytes = a.worker_vram_reserve_bytes
     a.admission = configured_admission(a, policy)
     return a, policy

@@ -33,7 +33,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%, current load and, for elastic jobs, projected load of the workers about to start; no CPU-based stop |
-| Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (10 s windows, 5 s settle) |
+| Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (20 s windows, 5 s settle) |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -99,16 +99,16 @@ normal final drain.
   External end-to-end timing still needs a wrapper timing the `arp` process.
 - Round admission (`--worker-admission-power-threshold-percent`, policy
   `arp.power_admission_threshold_percent`, default 4, 0 disables; window
-  `arp.power_admission_window_seconds` 10; settle `arp.power_admission_settle_seconds` 5;
+  `arp.power_admission_window_seconds` 20; settle `arp.power_admission_settle_seconds` 5;
   utilization limit `arp.power_admission_utilization_percent` 90 and rise
   `arp.power_admission_min_utilization_rise_points` 2; not used for exact counts):
   - The first worker on a GPU is never gated. Extra workers start only in rounds.
-  - *Before*: once no worker has changed on any GPU for 15 s, the last 10 s are every
+  - *Before*: once no worker has changed on any GPU for 25 s, the last 20 s are every
     GPU's before-window.
   - *Start*: every GPU still growing (warm workers, below its ceiling, VRAM and RAM
     permitting, not capped) starts one worker. A GPU that cannot start within 20 s
     sits the round out.
-  - *After*: 10 s from 5 s after the last new worker's first frame, the same window for
+  - *After*: 20 s from 5 s after the last new worker's first frame, the same window for
     every GPU. Identical GPUs are thus measured under identical conditions, and load
     on the shared host is part of the measurement.
   - *Per GPU*: three signals, each with an uncertainty from its own window (spread of
@@ -170,6 +170,36 @@ normal final drain.
   workers exited 19 s and 36 s after the interrupt on 2048-sample frames. Neither
   signal ever sends SIGKILL.
 
+## Job profiles
+
+Iterative work renders the same scene many times with small edits. After every
+complete run ARP writes a job profile: the final workers per GPU, why each GPU stopped
+growing, and what the run used (VRAM per worker per GPU, peak RSS and steady CPU per
+worker, bytes per frame, steady fps per GPU). The next run of the same job reuses it:
+
+- **Same job**: the scene folder plus file name without one trailing `_vN`, `-vN` or
+  `.vN` marker (`shot_010_v003.blend` → `shot_010`; plain trailing numbers are kept),
+  or `--profile-key NAME`. Resolution, samples, denoise settings, threads per worker,
+  Blender build and the GPUs must also match.
+- **Preflight** (10 s before any worker starts): the recorded layout must fit today's
+  free VRAM per GPU (workers × peak + reserve), available RAM (floor + workers × RSS),
+  host CPU (current + workers × CPU per worker < 80%) and storage (frames × bytes per
+  frame + 50 GiB). If VRAM, RAM or CPU is short, the layout shrinks to what fits; if
+  storage is short, the job stops before launching.
+- **Seeded run**: the layout starts at once (parallel starts per GPU). A GPU whose count
+  was converged (stopped by the round rule, or by an unchanged ceiling) runs that count
+  with no rounds; a GPU with only a lower bound (stopped by VRAM, RAM, CPU, job end or a
+  fixed user layout) keeps running rounds up to the ceiling. All live guards stay active.
+- **Drift**: if a GPU's fps per worker changed by more than 25 % against the profile,
+  the new record marks it as a lower bound, so the next run probes again.
+
+Options: `--profile auto|off|require` (default auto), `--profile-key`, `--profile-store`
+(default `~/.local/state/arp/profiles`, last 20 records per job), `--reconverge` (ignore
+the stored layout once). Policy: `arp.profile_drift_percent` (25),
+`arp.profile_storage_floor_gib` (50). Manifest section `job_profile`; events
+`PROFILE_MATCH`, `PROFILE_PREFLIGHT`, `PROFILE_SEEDED`, `PROFILE_WRITTEN`. Concept and
+decisions: [proposals/job_profiles.md](proposals/job_profiles.md).
+
 ## Job JSON
 
 `--job-config job.json` accepts a flat JSON object, for example:
@@ -195,7 +225,8 @@ Explicit CLI values override the job, then policy and built-in defaults apply.
 CLI assets replace the entire job array. A CLI worker constraint replaces the
 entire job constraint group; at most one constraint is allowed in either layer.
 Job keys are public option names in snake_case, except invocation-only `config`,
-`job_config`, `discover_devices`, `dry_run` and `help`. `schema_version` is optional integer 1.
+`job_config`, `discover_devices`, `dry_run`, `reconverge` and `help` (`profile`,
+`profile_key` and `profile_store` are accepted). `schema_version` is optional integer 1.
 Unknown, duplicate, nested, null, nonfinite or incorrectly typed values are
 rejected; numeric strings are not numbers. Paths in the job are relative to the
 job file, including Blender paths containing a slash; bare Blender commands use

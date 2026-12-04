@@ -73,6 +73,7 @@ class RoundAdmission:
         self.rounds = []           # summaries of completed or voided rounds
         self.verdicts = []
         self.stopped = False       # total check failed: no GPU grows any more
+        self.seed = {}             # bdf -> workers started without a round (job profile)
 
     # ----- inputs -------------------------------------------------------------
 
@@ -119,9 +120,13 @@ class RoundAdmission:
     def round_open(self):
         return self.round is not None
 
+    def seeding(self, bdf, live_count):
+        """Below the GPU's seed (1, or a job profile's layout): start without a round."""
+        return live_count < max(1, self.seed.get(bdf, 1))
+
     def may_add(self, bdf, live_count, now):
-        if live_count == 0:
-            return True                # the first worker on a GPU is never gated
+        if self.seeding(bdf, live_count):
+            return True                # the first (or seeded) workers on a GPU are never gated
         r = self.round
         return (r is not None and r['phase'] == 'starting' and bdf in r['pending']
                 and not (bdf in self.cap and live_count >= self.cap[bdf]))

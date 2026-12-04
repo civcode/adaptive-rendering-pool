@@ -292,5 +292,32 @@ class PowerLifecycleTests(unittest.TestCase):
         self.assertIn([B], [r['candidates'] for r in gate['rounds']])
         self.assertEqual(admission['peak_workers'][B], 3)
 
+    def test_seeded_converged_layout_starts_directly_without_rounds(self):
+        # A job profile seeds 3/3 and caps both GPUs at 3 (converged): no rounds, even
+        # though power would keep rising, and the seeded starts do not wait for rounds.
+        power = {b: (lambda warm: 60. + 40. * min(warm, 4)) for b in LAYOUT}
+        admission = self.run_pool(options(gpu_worker_layout={A: 3, B: 3}, worker_seed={A: 3, B: 3}), power,
+                                  n=600, frame_seconds=.3, rss=lambda process: 1 << 30, gpu_fps={A: 45., B: 45.})
+        self.assertEqual(admission['peak_workers'], {A: 3, B: 3})
+        self.assertEqual(admission['round_admission']['rounds'], [])
+        self.assertTrue(self.starts_overlap(admission))
+        spawns = [e['seconds'] for e in admission['events'] if e['action'] == 'spawn']
+        self.assertLess(max(spawns) - min(spawns), 3.)    # far less than settle + window per round
+        tail = admission['profile_tail']
+        self.assertEqual(tail['layout'], {A: 3, B: 3})
+        self.assertEqual(admission['seed'], {A: 3, B: 3})
+
+    def test_seeded_lower_bound_continues_rounds_above_the_seed(self):
+        power = {b: (lambda warm: 60. + 40. * min(warm, 4)) for b in LAYOUT}
+        admission = self.run_pool(options(worker_seed={A: 2, B: 2}), power, n=2400, frame_seconds=.3,
+                                  rss=lambda process: 1 << 30, gpu_fps={A: 60., B: 60.})
+        rounds = admission['round_admission']['rounds']
+        self.assertTrue(rounds)
+        first = {}
+        for v in admission['round_admission']['verdicts']:
+            first.setdefault(v['bdf'], v['workers_before'])
+        self.assertEqual(first, {A: 2, B: 2})                  # rounds start from the seed
+        self.assertGreaterEqual(min(admission['peak_workers'].values()), 3)
+
 if __name__ == '__main__':
     unittest.main()
