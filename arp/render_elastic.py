@@ -106,8 +106,8 @@ class WorkerAdmission:
         self.retry_after = {}
         self.await_release = set()
         self.telemetry_grace = TELEMETRY_GRACE_SECONDS
-        # Optional render_power_gate.PowerStepRule: an extra worker on a GPU stays only
-        # if that GPU's power rises by the threshold.
+        # Optional render_power_gate.RoundAdmission: extra workers start in synchronized
+        # rounds and stay only if they add measurable work.
         self.power_gate = None
         # Optional render_gpu_gate.StepSchedule (experiments): fixed per-GPU cadence.
         self.step_gate = None

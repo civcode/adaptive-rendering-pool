@@ -33,7 +33,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
-| Per-GPU admission | below 90% utilization an extra worker stays unless neither utilization (+2 points) nor median power (+4%) rose; at or above 90% it stays only if power rises ≥ 4% (20 s windows, 5 s settle); otherwise it is retired and the GPU capped |
+| Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (20 s windows, 5 s settle) |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -97,27 +97,32 @@ normal final drain.
   `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
-- Utilization/power admission (`--worker-admission-power-threshold-percent`, policy
-  `arp.power_admission_threshold_percent`, default 4, 0 disables;
-  `arp.power_admission_window_seconds` 20; `arp.power_admission_settle_seconds` 5;
-  not used for exact counts). Per GPU, independently of the others:
-  - *Before*: median power over the last 20 s with N warm workers, available once the
-    whole window lies at least 5 s after that GPU's last worker change.
-  - A new worker starts; *after*: median power over 20 s from 5 s after its first frame.
-  - If the GPU's mean utilization in the before-window is below 90%
-    (`arp.power_admission_utilization_percent`), it visibly has room: keep the new
-    worker unless neither utilization rose by 2 points
-    (`arp.power_admission_min_utilization_rise_points`) nor power by 4%.
-  - At or above 90%, utilization cannot show more work: keep only if power rose
-    (after / before - 1) by at least 4%.
-  - A kept worker lets the next one start at once (the after-window is the next
-    before-window). A retired worker leaves cooperatively (frames requeued) and the
-    GPU gets no further worker in this job.
-  - Too few readings, or another worker change on that GPU during a trial: keep the
-    worker, add none further on that GPU. Only relative changes are used, never rated
-    or maximum power; nothing is carried over from earlier jobs. NVIDIA power comes
-    from NVML; without NVML no extra NVIDIA workers are added. Verdicts are
-    `power-step` events and `worker_admission.power_admission` in the manifest.
+- Round admission (`--worker-admission-power-threshold-percent`, policy
+  `arp.power_admission_threshold_percent`, default 4, 0 disables; window
+  `arp.power_admission_window_seconds` 20; settle `arp.power_admission_settle_seconds` 5;
+  utilization limit `arp.power_admission_utilization_percent` 90 and rise
+  `arp.power_admission_min_utilization_rise_points` 2; not used for exact counts):
+  - The first worker on a GPU is never gated. Extra workers start only in rounds.
+  - *Before*: once no worker has changed on any GPU for 25 s, the last 20 s are every
+    GPU's before-window.
+  - *Start*: every GPU still growing (warm workers, below its ceiling, VRAM and RAM
+    permitting, not capped) starts one worker. A GPU that cannot start within 20 s
+    sits the round out.
+  - *After*: 20 s from 5 s after the last new worker's first frame, the same window for
+    every GPU. Identical GPUs are thus measured under identical conditions, and load
+    on the shared host is part of the measurement.
+  - *Per GPU*: three signals, each with an uncertainty from its own window (spread of
+    five 4 s sub-windows): frame rate and median power (relative rise, threshold 4%),
+    and mean utilization (rise in points, threshold 2, only while the before-window
+    is below 90%). The signal with the smallest uncertainty relative to its threshold
+    decides: keep if it reaches the threshold, otherwise retire the worker
+    cooperatively and cap the GPU. Light scenes are decided by the frame rate, heavy
+    scenes by power.
+  - *Total*: if the pool's total frame rate rose by less than half of the kept GPUs'
+    own gains, the round's workers are retired and no GPU grows any more.
+  - Any other worker change during a round voids it (workers stay, no caps). Only
+    relative changes are used; nothing is carried over from earlier jobs. Events
+    `round-open` and `round-verdict`; manifest `worker_admission.round_admission`.
 - Starts per GPU: each GPU starts one worker at a time and keeps its own stable-headroom
   dwell; GPUs do not wait for each other (VRAM is per GPU). Host RAM is shared, so a
   start also needs available RAM ≥ the RAM floor plus the largest worker RSS peak seen
