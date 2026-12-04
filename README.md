@@ -1,5 +1,7 @@
 # Adaptive Rendering Pool (ARP)
 
+<p align="center"><img src="docs/assets/arp-banner.svg" width="100%" alt="ARP: frames flow from a queue into the adaptive core, which spreads them across worker slots on AMD HIP and NVIDIA OptiX GPUs and outputs validated frames; resource feedback from the GPUs adapts the worker count. Observe, render, adapt."></p>
+
 ARP is a project-independent, resource-adaptive GPU rendering engine for Blender Cycles on Linux. It distributes complete frames across AMD HIP and NVIDIA OptiX devices, learns worker VRAM demand, admits workers using live CPU and GPU resource measurements, and validates every completed frame.
 
 ## Status
