@@ -1,7 +1,7 @@
-Turn holder: Coding Agent — handoff 0026 open (Tier 2 native check of dataset-quality fixes, branch fix/denoise-device)
+Turn holder: Chat AI — report 0026 received; no handoff open
 
 # Current status
-- Repository civcode/adaptive-rendering-pool; workflow v1.5; [handoff 0026](handoffs/handoff-0026.md) open on `fix/denoise-device`. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
+- Repository civcode/adaptive-rendering-pool; workflow v1.5; no handoff open; `fix/denoise-device` at report 0026. Human User decision 2026-12-03: work stays on fix/ branches; do not merge into `main` until the Human User says so. `main` is unchanged at edaa226.
 - Branch chain: `fix/phase-a` (report 0003) -> `fix/phase-b` (report 0004, plus MiB units) -> `fix/phase-c` (report 0005). `fix/phase-c` holds all validated work; `fix/denoise` = `fix/phase-c` + study helper `experiments/denoise/scene_variant.py` (no runtime change).
 - Last known-good native state: runtime commit 56b01b0f2f38cf5429c8b8773234511c85e2826d, wheel SHA256 38e0b5ae10931548711de6ba0913c38325309d52ae4c0d89ab96cac11662a57a ([report 0005](reports/report-0005.md)); the agent's harness fix on top is host-tested (165 tests).
 - Report 0005, 1,200 synthetic frames (640x360, 8 spp, denoise on), 3 alternating runs each: external FPS phase-b 6.768 [6.739, 6.770], phase-c 6.845 [6.841, 6.851] (+1.1%, ranges separate; as-shipped, includes MiB change); host CPU no measurable difference (~77%); peak 2/2/2 workers, no third worker (CPU gate).
@@ -75,4 +75,6 @@ Turn holder: Coding Agent — handoff 0026 open (Tier 2 native check of dataset-
 - Report 0025 (b75e375): complete with qualification (dataset-quality review). Scan cost 0.6 s small / 1.6 s large (0.19-0.85 % of wall; large peak RSS 2.16 GiB); features matched independent checks; periodic reconverge triggered on R3; SQLite 5 runs. Blender cannot decode the synthetic fixture's PPM texture (scan reported 0 bytes without error).
 - Chat AI fixes (chat/dataset-quality, merged, 260 tests): unreadable images counted and Blender warnings kept; overridden render settings under render.saved; run-relative times; label kinds; short seeded runs keep the seeded layout in the profile (R1 had shrunk 07 from 5 to 4).
 - Handoff 0026 (Human User request): 5-minute native check of the scan fixes (unreadable image count, warnings, render.saved) and record fields (run-relative times, label kinds).
-- Next: read report 0026; data collection then continues with real jobs. Backlog: reservation-based admission; merged NVIDIA queries / NVML; parallel input hashing.
+- Report 0026 (4f031db): complete. Native scans confirmed unreadable-image counting (small: 1 unreadable, warning kept), complete large-scene totals, render.saved; record times run-relative; label kinds set. Agent fixed SQLite binding of list values (scaling windows); Chat AI reran the full suite: 260 passed.
+- Run dataset Phase 0 is validated. Data collection continues with real jobs; Phase 1 (describe) after about 30 runs across distinct scenes.
+- Next: Human User direction. Backlog: reservation-based admission; merged NVIDIA queries / NVML; parallel input hashing.
