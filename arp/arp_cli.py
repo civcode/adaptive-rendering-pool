@@ -109,7 +109,7 @@ def build_parser():
     pool = p.add_argument_group('device and worker constraints')
     layout = pool.add_mutually_exclusive_group()
     layout.add_argument('--max-workers-per-gpu', metavar='N|uncapped', action=SingleConstraint,
-                        help='uniform ceiling on each configured GPU (config default 3); uncapped removes numeric ceiling')
+                        help='uniform ceiling on each configured GPU (config default 8); uncapped removes numeric ceiling')
     layout.add_argument('--gpu-worker-limits', metavar='BDF=N|uncapped,...', action=SingleConstraint,
                         help='select GPUs and per-device ceilings, e.g. 0000:04:00.0=2')
     layout.add_argument('--gpu-worker-counts', metavar='BDF=N,...', action=SingleConstraint,
@@ -336,7 +336,8 @@ def resolve(a):
                      'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds', 'gpu_recovery_cooldown_seconds',
                      'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib',
                      'hip_runtime_library_dir', 'power_admission_threshold_percent', 'power_admission_window_seconds',
-                     'power_admission_settle_seconds'}, 'arp')
+                     'power_admission_settle_seconds', 'power_admission_utilization_percent',
+                     'power_admission_min_utilization_rise_points'}, 'arp')
     a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
@@ -354,7 +355,7 @@ def resolve(a):
         floor = raw.get('min_free_mib', 512)
         if type(floor) is not int or floor < 512:
             raise ValueError('devices[].min_free_mib must be an integer >= 512 (MiB)')
-    configured_ceiling = arp.get('max_workers_per_gpu', 3)
+    configured_ceiling = arp.get('max_workers_per_gpu', 8)
     if type(configured_ceiling) is not int and configured_ceiling != 'uncapped':
         raise ValueError('arp.max_workers_per_gpu must be a positive integer or uncapped')
     configured_ceiling = positive_ceiling(configured_ceiling, 'arp.max_workers_per_gpu')
@@ -423,6 +424,12 @@ def resolve(a):
         raise ValueError('denoise-device must be scene, gpu or cpu')
     window = arp.get('power_admission_window_seconds', 20)
     settle = arp.get('power_admission_settle_seconds', 5)
+    util_limit = arp.get('power_admission_utilization_percent', 90)
+    util_rise = arp.get('power_admission_min_utilization_rise_points', 2)
+    for name, value in (('power_admission_utilization_percent', util_limit),
+                        ('power_admission_min_utilization_rise_points', util_rise)):
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError(f'arp.{name} must be within 0..100')
     for value in (a.power_admission_threshold, defaults['power_admission_threshold']):
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
             raise ValueError('power admission threshold must be within 0..100 percent (0 disables)')
@@ -431,7 +438,8 @@ def resolve(a):
     if type(settle) not in (int, float) or not math.isfinite(settle) or not 0 <= settle <= 60:
         raise ValueError('arp.power_admission_settle_seconds must be within 0..60')
     a.power_admission = (dict(threshold=a.power_admission_threshold / 100, window=float(window),
-                              settle=float(settle))
+                              settle=float(settle), util_limit=float(util_limit),
+                              min_util_rise=float(util_rise))
                          if a.power_admission_threshold > 0 else None)
     for key, low, high, inclusive in (
             ('cpu_admission_threshold', 0, 100, False),

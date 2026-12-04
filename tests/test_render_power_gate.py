@@ -121,5 +121,50 @@ class PowerStepRuleTests(unittest.TestCase):
                 self.rule(**kw)
 
 
+class UtilizationBranchTests(unittest.TestCase):
+    def trial(self, util_before, util_after, power_before=150., power_after=152.):
+        r = PowerStepRule(threshold=.04, window=20., settle=5.)
+        r.membership_changed(A, 0., worker='w1', action='spawn')
+        r.membership_changed(A, 2., worker='w1', action='warm')
+        feed(r, A, 2, 30, power_before)
+        t = 2.
+        while t <= 30:
+            r.add_utilization(A, t, util_before)
+            t += .5
+        r.start_trial(A, A + '#2', 'w2', 1, 30.)
+        r.membership_changed(A, 33., worker='w2', action='warm')
+        feed(r, A, 30.5, 60, power_after)
+        t = 30.5
+        while t <= 60:
+            r.add_utilization(A, t, util_after)
+            t += .5
+        return r, r.update(58.)[0]
+
+    def test_room_and_utilization_rose_keeps_even_with_a_small_power_rise(self):
+        r, v = self.trial(72., 78.)                       # report 0017 S HIP07 4->5
+        self.assertEqual((v.action, v.basis), ('keep', 'utilization'))
+        self.assertAlmostEqual(v.before_util, 72.)
+        self.assertNotIn(A, r.cap)
+
+    def test_room_but_neither_rose_retires(self):
+        r, v = self.trial(60., 61.)
+        self.assertEqual((v.action, v.basis), ('retire', 'utilization'))
+        self.assertEqual(r.cap[A], 1)
+
+    def test_room_and_only_power_rose_keeps(self):
+        _, v = self.trial(60., 60.5, power_after=160.)
+        self.assertEqual((v.action, v.basis), ('keep', 'utilization'))
+
+    def test_busy_gpu_uses_power_alone(self):
+        _, v = self.trial(95., 99., power_after=152.)     # +1.3% power: utilization cannot show more
+        self.assertEqual((v.action, v.basis), ('retire', 'power'))
+        _, v = self.trial(95., 99., power_after=160.)
+        self.assertEqual((v.action, v.basis), ('keep', 'power'))
+
+    def test_limit_is_exclusive(self):
+        _, v = self.trial(90., 95.)
+        self.assertEqual(v.basis, 'power')
+
+
 if __name__ == '__main__':
     unittest.main()
