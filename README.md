@@ -4,7 +4,20 @@ ARP is a project-independent, resource-adaptive GPU rendering engine for Blender
 
 ## Status
 
-Development snapshot 0.1.0.dev0, validated natively on one Linux mixed HIP/OptiX workstation (Blender 4.5.17 LTS). At code revision `86d2115f7171248d859fb779e31d527ea16e2ab6`, the Coding Agent reported 159 passing regression tests, an installed-wheel run outside the checkout, 24 independent synthetic frames and 48 reference-scene frames verified with clean worker exits. See [validation](docs/validation.md) and [report 0001](.ai/reports/report-0001.md). This is not a production release or a claim of compatibility with all GPUs. [PROVENANCE.json](PROVENANCE.json) records historical extraction mappings, not hashes of the current refactored files.
+Development snapshot 0.2.0.dev0, validated natively on one Linux workstation with two AMD HIP GPUs and one NVIDIA OptiX GPU (Blender 4.5.17 LTS, HIP runtime 6.4.4). 260 host regression tests use simulated GPUs and workers. Each feature below was exercised natively by the Coding Agent in numbered handoffs; the reports under [.ai/reports](.ai/reports) hold the measurements and their limits. This is not a production release or a claim of compatibility with all GPUs.
+
+Since 0.1.0.dev0:
+
+- **Batch scheduling and a MiB interface** for all memory settings (reports 0002–0005).
+- **GPU denoising** with an explicit denoise device and an optional dedicated HIP runtime ([denoising](docs/denoising.md); reports 0006–0010).
+- **Round admission:** extra workers start in synchronized rounds on every GPU still growing. A worker stays only if its GPU's most precise signal (frame rate, power or utilization) rises at least 4%. Pool throughput must follow, and 20 s measurement windows are used (reports 0011–0024).
+- **Parallel starts** across GPUs for elastic and fixed layouts, with a host RAM rule learned from the first warm worker (reports 0017, 0023).
+- **Host CPU guards:** a rolling 80% gate, plus a projected-headroom check before each start and each round. CPU utilization only, no temperature (reports 0023–0024).
+- **Supervisor scaling:** incremental frame ledger, background frame verification, loop timing (reports 0020–0022).
+- **Job profiles:** a complete run stores its converged layout. The next run of the same job (or of a `_vN` version of its file) starts that layout directly after a resource preflight. Converged GPUs keep their count; others continue rounds (report 0024).
+- **Run dataset (experiment, on by default, local only):** every run writes a JSON record of scene features, measurements and the converged layout. See [below](#run-dataset) (reports 0025–0026).
+
+Known limits: one workstation and a few scenes; the preflight shrink and storage stop are host-tested only; amdgpu logs non-fatal `svm_range_restore_work` warnings with more than three workers per AMD card on this machine; one simulated lifecycle test is timing-sensitive under heavy load. [PROVENANCE.json](PROVENANCE.json) records historical extraction mappings, not hashes of the current files.
 
 ## Install
 
@@ -55,6 +68,10 @@ arp --config render-policy.json --job-config render-job.json
 
 CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant is 6 CPU threads, ceiling 8 workers per device, VRAM reserve 512 MiB per GPU, extra workers added in synchronized rounds and kept only if the GPU's most precise signal (frame rate, power or utilization) rises at least 4%, workers start in parallel across GPUs, RAM floor 4096 MiB, and output FPS metadata 30. A zero VRAM estimate enables learned demand. All existing resource guards are retained.
 
+## Run dataset
+
+ARP is also a data-collection experiment: can the converged worker layout of a scene that was never rendered be predicted from the scene itself and a short probe? For that, **every run writes a local record** to `~/.local/state/arp/dataset/`. Records hold scene features from a read-only background Blender scan (counts and sizes of geometry, images, materials and lights; render settings; frame evaluation time), host and GPU models, the measurements and the converged layout. They contain no scene content and no paths. Nothing is sent anywhere. `python -m arp.run_dataset sqlite` builds a local SQLite file for analysis. To opt out, use `--dataset off`, or set `arp.dataset_scene_scan: false` to keep records without the scan. Every 5th run of a job reconverges from scratch for independent measurements (`arp.profile_reconverge_every`, 0 disables). Concept: [docs/proposals/run_dataset_ml.md](docs/proposals/run_dataset_ml.md).
+
 ## Documentation
 
 - [Worker admission and configuration](docs/elastic_gpu_workers.md)
@@ -63,10 +80,12 @@ CLI overrides job JSON; job JSON overrides policy defaults. Default worker grant
 - [NVIDIA identity and recovery](docs/nvidia_arp_telemetry.md)
 - [Denoising device and a dedicated HIP runtime](docs/denoising.md)
 - [Migration from the extracted baseline](docs/migration.md)
+- [Job profiles (concept and decisions)](docs/proposals/job_profiles.md)
+- [Run dataset experiment (concept and decisions)](docs/proposals/run_dataset_ml.md)
 
 ## Validation
 
-From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python3 -m unittest discover -s tests`. Tests use simulated GPU inventories and worker processes rather than the local GPU policy. Run builds and tests locally; no GitHub Actions workflow is included. Native validation of the installed standalone package on HIP and OptiX was completed in [handoff 0001](.ai/reports/report-0001.md). Other hardware, native OOM recovery, active-workload coexistence and throughput comparisons remain unverified.
+From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python3 -m unittest discover -s tests`. Tests use simulated GPU inventories and worker processes rather than the local GPU policy. Run builds and tests locally; no GitHub Actions workflow is included. Native validation of the installed package on HIP and OptiX began in [report 0001](.ai/reports/report-0001.md) and continued through report 0026. Other hardware, native OOM recovery and active-workload coexistence remain unverified; the throughput comparisons in the reports are single descriptive runs, not benchmarks.
 
 ## License
 
