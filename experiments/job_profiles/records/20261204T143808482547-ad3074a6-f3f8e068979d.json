@@ -1,0 +1,75 @@
+{
+  "ceilings": {
+    "0000:03:00.0": 8,
+    "0000:04:00.0": 8,
+    "0000:07:00.0": 8
+  },
+  "converged": {
+    "0000:03:00.0": "limited",
+    "0000:04:00.0": "limited",
+    "0000:07:00.0": "limited"
+  },
+  "created": "2026-12-04T14:38:08+01:00",
+  "drift": {},
+  "identity_id": "f3f8e068979d71902fb9e9a4120f9f4df4790915c14aad277a085a499d91ec47",
+  "layout": {
+    "0000:03:00.0": 2,
+    "0000:04:00.0": 2,
+    "0000:07:00.0": 2
+  },
+  "match_key": {
+    "devices": {
+      "0000:03:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      },
+      "0000:04:00.0": {
+        "backend": "OPTIX",
+        "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+        "vendor": "nvidia"
+      },
+      "0000:07:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      }
+    },
+    "glob": {
+      "blender": "4.5.17 LTS",
+      "blender_build": "2f5ec98689b8",
+      "denoise": "on",
+      "denoise_device": "gpu",
+      "height": 360,
+      "persistent_data": "on",
+      "samples": 16,
+      "threads_per_worker": 6,
+      "width": 640
+    }
+  },
+  "per_gpu": {
+    "0000:03:00.0": {
+      "fps": null,
+      "peak_vram_per_worker_bytes": 1684840448
+    },
+    "0000:04:00.0": {
+      "fps": null,
+      "peak_vram_per_worker_bytes": 1747976192
+    },
+    "0000:07:00.0": {
+      "fps": null,
+      "peak_vram_per_worker_bytes": 1684840448
+    }
+  },
+  "per_worker": {
+    "cpu_cores": 1.6532665277852965,
+    "peak_rss_bytes": 901738496
+  },
+  "profile_identity_id": "1689ab69b8ac5eab459816cdb5e55f910210c5fe2ad72fd14f74711e3f74e0ec",
+  "schema": "arp-profile-1",
+  "steady_window": null,
+  "storage": {
+    "bytes_per_frame": 222725.344,
+    "session_bytes": 453547699
+  }
+}

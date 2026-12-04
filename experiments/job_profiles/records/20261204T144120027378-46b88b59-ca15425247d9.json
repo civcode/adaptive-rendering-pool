@@ -1,0 +1,91 @@
+{
+  "ceilings": {
+    "0000:03:00.0": 8,
+    "0000:04:00.0": 8,
+    "0000:07:00.0": 8
+  },
+  "converged": {
+    "0000:03:00.0": "limited",
+    "0000:04:00.0": "limited",
+    "0000:07:00.0": "limited"
+  },
+  "created": "2026-12-04T14:41:20+01:00",
+  "drift": {
+    "0000:03:00.0": {
+      "change_percent": 1.0402408978921418,
+      "drifted": false
+    },
+    "0000:04:00.0": {
+      "change_percent": 0.42865890998162737,
+      "drifted": false
+    },
+    "0000:07:00.0": {
+      "change_percent": 0.5313199105145383,
+      "drifted": false
+    }
+  },
+  "identity_id": "ca15425247d9424ab4e34dcd71581db2d7282fc141123d6f35b780714e274d50",
+  "layout": {
+    "0000:03:00.0": 5,
+    "0000:04:00.0": 4,
+    "0000:07:00.0": 5
+  },
+  "match_key": {
+    "devices": {
+      "0000:03:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      },
+      "0000:04:00.0": {
+        "backend": "OPTIX",
+        "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+        "vendor": "nvidia"
+      },
+      "0000:07:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      }
+    },
+    "glob": {
+      "blender": "4.5.17 LTS",
+      "blender_build": "2f5ec98689b8",
+      "denoise": "on",
+      "denoise_device": "gpu",
+      "height": 360,
+      "persistent_data": "on",
+      "samples": 8,
+      "threads_per_worker": 6,
+      "width": 640
+    }
+  },
+  "per_gpu": {
+    "0000:03:00.0": {
+      "fps": 61.516666666666666,
+      "peak_vram_per_worker_bytes": 1756139520
+    },
+    "0000:04:00.0": {
+      "fps": 54.666666666666664,
+      "peak_vram_per_worker_bytes": 1752170496
+    },
+    "0000:07:00.0": {
+      "fps": 59.916666666666664,
+      "peak_vram_per_worker_bytes": 1756139520
+    }
+  },
+  "per_worker": {
+    "cpu_cores": 1.613865674042349,
+    "peak_rss_bytes": 900743168
+  },
+  "profile_identity_id": "983e448e1b23c1b134cd4cb676b73234f318679d9b995566a6402a01c921c8bb",
+  "schema": "arp-profile-1",
+  "steady_window": [
+    72.32704796399958,
+    132.32704796399958
+  ],
+  "storage": {
+    "bytes_per_frame": 220498.09975,
+    "session_bytes": 4490137612
+  }
+}

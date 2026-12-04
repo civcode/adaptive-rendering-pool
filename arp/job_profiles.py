@@ -40,6 +40,18 @@ def job_key(scene, explicit=None):
     return 'path:' + str(scene.parent/stem)
 
 
+def profile_identity(identity):
+    """Fingerprint the same inputs/settings across fresh output directories.
+
+    This is only for profile classification. The full render identity, including
+    output_dir, remains authoritative for leases, validation and input guards.
+    """
+    settings = dict(identity['settings'])
+    settings.pop('output_dir', None)
+    payload = dict(settings=settings, files=identity['files'])
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
 def match_key(effective, discovery, policy, layout):
     """Everything that changes per-worker cost so much that an old layout means little.
 
@@ -92,7 +104,7 @@ class ProfileStore:
                     notes.append(('PROFILE_RECORD_SKIPPED', str(path), str(exc)))
         return out
 
-    def lookup(self, key, match, identity_id, notes=None):
+    def lookup(self, key, match, identity_id, notes=None, profile_identity_id=None):
         """(kind, path, record, rejected): kind 'exact', 'related' or None."""
         usable, rejected = [], []
         for path, record in self.records(key, notes):
@@ -103,7 +115,9 @@ class ProfileStore:
                 continue
             usable.append((path, record))
         for path, record in usable:
-            if record.get('identity_id') == identity_id:
+            if (record.get('identity_id') == identity_id or
+                    (profile_identity_id is not None and
+                     record.get('profile_identity_id') == profile_identity_id)):
                 return 'exact', path, record, rejected
         if usable:
             return ('related', *usable[0], rejected)
@@ -279,10 +293,14 @@ def converged_states(admission_summary, plan_, ceilings, required):
             states[b] = 'rule'
         elif b in pressure:
             states[b] = 'limited'
+        elif ((plan_ or {}).get('source', {}).get(b) == 'converged' and
+              (plan_ or {}).get('ceiling', {}).get(b) == n and
+              (plan_ or {}).get('prior_state', {}).get(b) in CONVERGED):
+            # The configured ceiling can exceed a profile's converged cap.
+            # Preserve the prior verdict only when the tail still reaches it.
+            states[b] = plan_['prior_state'][b]
         elif limit is not None and n >= limit:
-            prior = (plan_ or {}).get('prior_state', {}).get(b)
-            from_profile = (plan_ or {}).get('source', {}).get(b) == 'converged'
-            states[b] = prior if from_profile and prior in CONVERGED else 'ceiling'
+            states[b] = 'ceiling'
         else:
             states[b] = 'limited'
     return states

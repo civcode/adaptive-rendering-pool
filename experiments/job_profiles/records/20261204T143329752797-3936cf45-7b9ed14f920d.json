@@ -1,0 +1,90 @@
+{
+  "ceilings": {
+    "0000:03:00.0": 8,
+    "0000:04:00.0": 8,
+    "0000:07:00.0": 8
+  },
+  "converged": {
+    "0000:03:00.0": "limited",
+    "0000:04:00.0": "limited",
+    "0000:07:00.0": "limited"
+  },
+  "created": "2026-12-04T14:33:29+01:00",
+  "drift": {
+    "0000:03:00.0": {
+      "change_percent": 0.27449903925333974,
+      "drifted": false
+    },
+    "0000:04:00.0": {
+      "change_percent": 0.3711722858026567,
+      "drifted": false
+    },
+    "0000:07:00.0": {
+      "change_percent": -0.2527379949452513,
+      "drifted": false
+    }
+  },
+  "identity_id": "7b9ed14f920dada997dbfb8200bfe2b6613a32f9d360f0451c4f51a46900c045",
+  "layout": {
+    "0000:03:00.0": 5,
+    "0000:04:00.0": 4,
+    "0000:07:00.0": 5
+  },
+  "match_key": {
+    "devices": {
+      "0000:03:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      },
+      "0000:04:00.0": {
+        "backend": "OPTIX",
+        "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+        "vendor": "nvidia"
+      },
+      "0000:07:00.0": {
+        "backend": "HIP",
+        "name": "AMD GPU",
+        "vendor": "amd"
+      }
+    },
+    "glob": {
+      "blender": "4.5.17 LTS",
+      "blender_build": "2f5ec98689b8",
+      "denoise": "on",
+      "denoise_device": "gpu",
+      "height": 360,
+      "persistent_data": "on",
+      "samples": 8,
+      "threads_per_worker": 6,
+      "width": 640
+    }
+  },
+  "per_gpu": {
+    "0000:03:00.0": {
+      "fps": 60.88333333333333,
+      "peak_vram_per_worker_bytes": 1762234368
+    },
+    "0000:04:00.0": {
+      "fps": 54.083333333333336,
+      "peak_vram_per_worker_bytes": 1747976192
+    },
+    "0000:07:00.0": {
+      "fps": 59.2,
+      "peak_vram_per_worker_bytes": 1762234368
+    }
+  },
+  "per_worker": {
+    "cpu_cores": 1.6027913240601224,
+    "peak_rss_bytes": 902492160
+  },
+  "schema": "arp-profile-1",
+  "steady_window": [
+    187.07872789800058,
+    247.07872789800058
+  ],
+  "storage": {
+    "bytes_per_frame": 223232.718975,
+    "session_bytes": 9089355789
+  }
+}

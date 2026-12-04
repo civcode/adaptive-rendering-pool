@@ -1634,7 +1634,7 @@ def default_free_vram(policy):
 
 def prepare_profile(opts, policy, scene, out, effective, discovery, identity_id, frames, admission,
                     sampler=None, memory=host_free_mib, free_vram=None, disk_free=None,
-                    sleep=time.sleep, seconds=None):
+                    sleep=time.sleep, seconds=None, profile_identity_id=None):
     """Look up a job profile and plan this run's seed and ceilings.
 
     Returns (state, admission): `state` goes into the manifest as `job_profile` and
@@ -1650,8 +1650,9 @@ def prepare_profile(opts, policy, scene, out, effective, discovery, identity_id,
     match = jp.match_key(effective, discovery, policy, admission.layout)
     ceilings = dict(admission.layout)
     notes = []
-    kind, path, record, rejected = store.lookup(key, match, identity_id, notes)
+    kind, path, record, rejected = store.lookup(key, match, identity_id, notes, profile_identity_id)
     state = dict(mode=mode, store=str(store.root), job_key=key, match_key=match, lookup=kind,
+                 profile_identity_id=profile_identity_id,
                  record=str(path) if path else None, rejected=rejected, ceilings=ceilings,
                  reconverge=bool(getattr(opts, 'reconverge', False)), required=admission.required,
                  notes=notes, plan=None, preflight=None)
@@ -1708,6 +1709,8 @@ def write_profile(opts, state, summary, ledger, session, out, identity_id, compl
                              state.get('plan'), state['ceilings'], state['required'],
                              state.get('record_data'), opts.profile_drift_percent, storage,
                              str(out/'manifest.json'))
+    if state.get('profile_identity_id') is not None:
+        record['profile_identity_id'] = state['profile_identity_id']
     path = jp.ProfileStore(state['store']).write(record)
     state['written'] = str(path)
     state['written_layout'], state['written_states'] = record['layout'], record['converged']
@@ -1836,8 +1839,10 @@ def main(argv=None):
                 raise ValueError('render inputs changed before dispatch')
             # After the identity (which records the requested layout): a job profile may
             # seed the run with an earlier layout and set per-GPU ceilings.
+            from arp.job_profiles import profile_identity
             profile_state, admission = prepare_profile(opts, policy, scene, out, effective, discovery,
-                                                       identity['id'], frames, admission)
+                                                       identity['id'], frames, admission,
+                                                       profile_identity_id=profile_identity(identity))
             require_fresh_output()
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc

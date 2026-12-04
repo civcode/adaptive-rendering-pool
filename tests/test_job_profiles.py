@@ -51,6 +51,16 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(match(), match())
         self.assertNotEqual(match()['glob'], match(samples=16)['glob'])
 
+    def test_profile_identity_ignores_only_output_directory(self):
+        first = dict(id='lease1', settings={'output_dir': '/out/one', 'samples': 8},
+                     files=[{'path': '/scene.blend', 'sha256': 'abc'}])
+        second = dict(id='lease2', settings={'output_dir': '/out/two', 'samples': 8},
+                      files=[{'path': '/scene.blend', 'sha256': 'abc'}])
+        self.assertEqual(jp.profile_identity(first), jp.profile_identity(second))
+        changed = dict(second, files=[{'path': '/scene.blend', 'sha256': 'def'}])
+        self.assertNotEqual(jp.profile_identity(first), jp.profile_identity(changed))
+        self.assertNotEqual(first['id'], second['id'])
+
 
 class StoreTests(unittest.TestCase):
     def setUp(self):
@@ -65,6 +75,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((kind, r['layout'][A]), ('exact', 4))
         kind, _, r, _ = self.store.lookup('key:shot', match(), 'id9')
         self.assertEqual((kind, r['layout'][A]), ('related', 5))
+
+    def test_profile_identity_matches_across_output_directories(self):
+        self.store.write(record(identity_id='lease1', profile_identity_id='stable'))
+        kind, _, _, _ = self.store.lookup('key:shot', match(), 'lease2', profile_identity_id='stable')
+        self.assertEqual(kind, 'exact')
+        kind, _, _, _ = self.store.lookup('key:shot', match(), 'lease2', profile_identity_id='changed')
+        self.assertEqual(kind, 'related')
 
     def test_other_settings_are_rejected_and_corrupt_files_skipped(self):
         self.store.write(record())
@@ -178,10 +195,14 @@ class RecordTests(unittest.TestCase):
         old = record(layout={A: 5, B: 5})                  # 50 fps per GPU = 10 per worker
         p = jp.plan(old, match(), {A: 8, B: 8})
         s = self.summary({A: 5, B: 5}, fps={A: 52., B: 30.})
-        new = jp.build_record('key:shot', match(), 'id2', s, p, p['ceiling'], False, old, 25., {}, 'm')
+        # The configured ceilings remain 8 even though seeded rule caps are 5.
+        new = jp.build_record('key:shot', match(), 'id2', s, p, {A: 8, B: 8}, False, old, 25., {}, 'm')
         self.assertEqual(new['converged'], {A: 'rule', B: 'limited'})   # B per-worker fps -40 %
         self.assertTrue(new['drift'][B]['drifted'])
         self.assertEqual(new['per_worker'], dict(peak_rss_bytes=GIB, cpu_cores=1.5))
+        shrunk = self.summary({A: 4, B: 5}, fps={A: 40., B: 50.})
+        states = jp.converged_states(shrunk, p, {A: 8, B: 8}, False)
+        self.assertEqual(states, {A: 'limited', B: 'rule'})
 
 
 class PrepareTests(unittest.TestCase):

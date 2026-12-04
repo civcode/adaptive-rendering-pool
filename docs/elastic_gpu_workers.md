@@ -180,7 +180,10 @@ worker, bytes per frame, steady fps per GPU). The next run of the same job reuse
 - **Same job**: the scene folder plus file name without one trailing `_vN`, `-vN` or
   `.vN` marker (`shot_010_v003.blend` → `shot_010`; plain trailing numbers are kept),
   or `--profile-key NAME`. Resolution, samples, denoise settings, threads per worker,
-  Blender build and the GPUs must also match.
+  Blender build and the GPUs must also match. Exact profile matching ignores the
+  fresh output directory but preserves other fingerprint inputs; frame leases still
+  use the full output-bound render identity. Older records without the output-independent
+  profile identity remain usable as related matches.
 - **Preflight** (10 s before any worker starts): the recorded layout must fit today's
   free VRAM per GPU (workers × peak + reserve), available RAM (floor + workers × RSS),
   host CPU (current + workers × CPU per worker < 80%) and storage (frames × bytes per
