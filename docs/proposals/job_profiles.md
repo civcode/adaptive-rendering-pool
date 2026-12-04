@@ -1,6 +1,6 @@
 # Proposal: job profiles — reuse a converged worker layout
 
-Status: concept (not implemented). Human User request 2026-12-04.
+Status: concept accepted, not implemented. Human User request and decisions 2026-12-04.
 
 ## Why
 
@@ -48,11 +48,15 @@ iteration: any edit changes it. Two levels:
 | Related | same **job key** and same **match key**, different identity | profile applies, drift check is mandatory |
 | Unrelated | anything else | no reuse |
 
-**Job key** = which storyboard this is. Default: the resolved scene path with a
-trailing Blender-style version suffix removed (`shot_010_v003.blend`, `shot_010.003.blend`,
-`shot_010-v3.blend` → `shot_010`) plus the directory. An explicit `--profile-key NAME`
-(or `profile_key` in the job config) overrides it; that is the reliable choice when
-files are renamed or moved.
+**Job key** = which storyboard this is (decided 2026-12-04). Default: the scene's
+resolved directory plus its file name with one trailing explicit version marker removed:
+`_v<digits>`, `-v<digits>` or `.v<digits>`, case-insensitive (`shot_010_v003.blend`,
+`shot_010-v3.blend`, `shot_010.V12.blend` → `shot_010`). Plain trailing numbers are
+never stripped (`shot_010` and `shot_011` stay separate jobs; `shot_010_003.blend` is
+its own key). An explicit `--profile-key NAME` (or `profile_key` in the job config)
+overrides the derived key; use it for other versioning schemes or after renaming or
+moving files. A moved project folder gets a new derived key: one elastic run, then a
+new profile.
 
 **Match key** = everything that changes per-worker cost so much that an old layout means
 little. A profile is used only if all of these are equal:
@@ -107,7 +111,7 @@ converged count. A GPU stopped by `limited` holds a **lower bound**: more worker
 have helped, but the machine or the job length did not allow testing it. That
 distinction decides whether the next run keeps probing (section 4).
 
-**Store.** Default `~/.local/state/arp/profiles/<sha256(job_key)[:16]>/<timestamp>-<identity[:12]>.json`,
+**Store** (decided: per user, never beside the scene). Default `~/.local/state/arp/profiles/<sha256(job_key)[:16]>/<timestamp>-<identity[:12]>.json`,
 overridable with `--profile-store DIR`. Lookup takes the newest record with a matching
 match key, exact identity first. Keep the last 20 records per job key; older ones are
 pruned. Files are written atomically like the manifest.
@@ -240,11 +244,10 @@ Native (one handoff, about 15 minutes; no induced load on the workstation):
 The shrink path under a busy machine is covered by host tests only; creating artificial
 CPU, RAM or VRAM pressure on the workstation stays off limits.
 
-## Open questions for the Human User
+## Decisions (Human User, 2026-12-04)
 
-1. **Job key default**: derived from file name with version suffix stripped (as above),
-   or always require an explicit `--profile-key` for related matches?
-2. ~~Lower-bound probing~~ — decided 2026-12-04: a seeded run on a lower-bound GPU
-   continues rounds up to the policy ceiling (8).
-3. **Store location**: per user (`~/.local/state/arp`, proposed) or next to the scene
-   (`.arp-profiles/` beside the .blend, travels with the project)?
+1. Job key: derived automatically, stripping only explicit version markers
+   (`_vN`, `-vN`, `.vN`), never plain trailing numbers; `--profile-key` overrides.
+2. Lower-bound GPUs: a seeded run continues rounds up to the policy ceiling (8).
+3. Store: per user in `~/.local/state/arp/profiles` (override `--profile-store`);
+   nothing is written next to the scene.
