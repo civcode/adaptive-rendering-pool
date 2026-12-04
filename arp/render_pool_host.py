@@ -577,7 +577,9 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     worker_runtime = {}
     power_config = getattr(opts, 'power_admission', None)
     power_gate = (PowerStepRule(power_config['threshold'], power_config['window'], power_config['settle'],
-                                min_samples=power_config.get('min_samples', 10))
+                                min_samples=power_config.get('min_samples', 10),
+                                util_limit=power_config.get('util_limit', 90.),
+                                min_util_rise=power_config.get('min_util_rise', 2.))
                   if power_config and not admission.required else None)
     admission.power_gate = power_gate
     rss_probe = rss_probe or process_rss_bytes
@@ -846,7 +848,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     trial_worker = workers.get(v.key)
                     event('power-step', None, verdict=v.action, gpu=v.bdf, slot=v.key, trial_worker=v.worker,
                           workers_before=v.workers_before, rise=v.rise, before_w=v.before_w,
-                          after_w=v.after_w, **v.detail)
+                          after_w=v.after_w, basis=v.basis, before_util=v.before_util,
+                          after_util=v.after_util, **v.detail)
                     if (v.action == 'retire' and trial_worker is not None
                             and trial_worker.name == v.worker and trial_worker.stop_at is None):
                         retire_worker(v.key)
@@ -1044,12 +1047,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     busy_time, busy, power = time.monotonic(), amd_busy_percent(bdf), amd_power_watts(bdf)
                     if power_gate is not None:
                         power_gate.add(bdf, busy_time, power)
+                        power_gate.add_utilization(bdf, busy_time, busy)
                     record_gpu_sample(bdf, busy_time, busy, 'amdgpu sysfs', power)
                 if use_nvml:
                     for bdf in sorted(admission.optional_devices):
                         busy_time, busy, power = time.monotonic(), nvml.read(bdf), nvml.read_power(bdf)
                         if power_gate is not None:
                             power_gate.add(bdf, busy_time, power)
+                            power_gate.add_utilization(bdf, busy_time, busy)
                         record_gpu_sample(bdf, busy_time, busy, 'nvml', power)
                 # Host RAM per worker, learned this job like VRAM: parallel starts on
                 # different GPUs must fit available RAM with every starting worker at peak.
@@ -1327,6 +1332,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     step_schedule=(dict(enabled=True, seconds=step_gate.seconds) if step_gate is not None
                                    else dict(enabled=False)),
                     power_admission=(dict(enabled=True, threshold=power_gate.threshold,
+                                          util_limit_percent=power_gate.util_limit,
+                                          min_util_rise_points=power_gate.min_util_rise,
                                           window_seconds=power_gate.window, settle_seconds=power_gate.settle,
                                           min_samples=power_gate.min_samples, caps=dict(power_gate.cap),
                                           verdicts=[dict(vars(v)) for v in power_gate.verdicts])

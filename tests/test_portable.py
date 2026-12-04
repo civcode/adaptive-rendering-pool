@@ -73,7 +73,7 @@ class DiscoveryTests(unittest.TestCase):
             policy['devices'][0]['enabled'] = True
             path.write_text(json.dumps(policy))
             a, _ = arp_cli.arguments(args)
-            self.assertEqual(a.gpu_worker_layout, {'0001:65:00.0': 3})
+            self.assertEqual(a.gpu_worker_layout, {'0001:65:00.0': 8})
 
     def test_no_candidates_and_discovery_only_cli(self):
         with patch('arp.device_discovery.discover_policy', return_value=({'devices': []}, ['missing'])), \

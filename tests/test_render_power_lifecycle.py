@@ -96,7 +96,7 @@ def options(**over):
                         threads_per_worker=6, batch_frames=4, target_batch_seconds=.4, stop_grace=1.,
                         poll=.001, width=8, height=8, worker_scale_up_seconds=0.,
                         worker_scale_down_seconds=3., worker_cooldown_seconds=0.,
-                        power_admission=dict(threshold=.04, window=1.5, settle=.3, min_samples=3))
+                        power_admission=dict(threshold=.04, window=2.5, settle=.5, min_samples=4))
     for k, v in over.items():
         setattr(o, k, v)
     return o
@@ -154,7 +154,7 @@ class PowerLifecycleTests(unittest.TestCase):
         # A: power is flat once one worker renders. B: +40 W per worker up to three.
         power = {A: lambda warm: 100. if warm else 20.,
                  B: lambda warm: 60. + 40. * min(warm, 3)}
-        admission = self.run_pool(options(), power, n=1300)
+        admission = self.run_pool(options(), power, n=1800)
         gate = admission['power_admission']
         self.assertTrue(gate['enabled'])
         self.assertEqual(gate['caps'], {A: 1, B: 3})

@@ -28,12 +28,12 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Setting | Default |
 | --- | --- |
 | Configured scope | Enabled devices in a reviewed local policy; no preselected hardware |
-| Worker ceiling, stable thread grant | 3 per device, 6 per worker, Persistent Data on |
+| Worker ceiling, stable thread grant | 8 per device, 6 per worker, Persistent Data on |
 | Live VRAM reserve | 512 MiB per GPU (minimum 512; a device's larger `min_free_mib` applies to that GPU). Launch needs measured worker peak + reserve; below the reserve one worker retires; below half of it workers are interrupted |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
-| Per-GPU power admission | an extra worker stays only if the GPU's median power rises ≥ 4% (20 s windows, 5 s settle); otherwise it is retired and the GPU capped |
+| Per-GPU admission | below 90% utilization an extra worker stays unless neither utilization (+2 points) nor median power (+4%) rose; at or above 90% it stays only if power rises ≥ 4% (20 s windows, 5 s settle); otherwise it is retired and the GPU capped |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -97,16 +97,22 @@ normal final drain.
   `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
-- Power admission (`--worker-admission-power-threshold-percent`, policy
+- Utilization/power admission (`--worker-admission-power-threshold-percent`, policy
   `arp.power_admission_threshold_percent`, default 4, 0 disables;
   `arp.power_admission_window_seconds` 20; `arp.power_admission_settle_seconds` 5;
   not used for exact counts). Per GPU, independently of the others:
   - *Before*: median power over the last 20 s with N warm workers, available once the
     whole window lies at least 5 s after that GPU's last worker change.
   - A new worker starts; *after*: median power over 20 s from 5 s after its first frame.
-  - Rise = after / before - 1. At least 4%: keep, and the next worker may start at
-    once (the after-window is the next before-window). Less: retire the new worker
-    cooperatively (frames requeued) and add none on that GPU for the rest of the job.
+  - If the GPU's mean utilization in the before-window is below 90%
+    (`arp.power_admission_utilization_percent`), it visibly has room: keep the new
+    worker unless neither utilization rose by 2 points
+    (`arp.power_admission_min_utilization_rise_points`) nor power by 4%.
+  - At or above 90%, utilization cannot show more work: keep only if power rose
+    (after / before - 1) by at least 4%.
+  - A kept worker lets the next one start at once (the after-window is the next
+    before-window). A retired worker leaves cooperatively (frames requeued) and the
+    GPU gets no further worker in this job.
   - Too few readings, or another worker change on that GPU during a trial: keep the
     worker, add none further on that GPU. Only relative changes are used, never rated
     or maximum power; nothing is carried over from earlier jobs. NVIDIA power comes

@@ -99,7 +99,7 @@ class DefaultsTests(unittest.TestCase):
         policy = json.loads((POLICY_PATH).read_text())
         with tempfile.TemporaryDirectory() as tmp:
             policy_path = Path(tmp)/'policy.json'
-            for value, expected in ((None, 3), (2, 2), ('uncapped', None)):
+            for value, expected in ((None, 8), (2, 2), ('uncapped', None)):
                 with self.subTest(value=value):
                     if value is None:
                         policy['arp'].pop('max_workers_per_gpu', None)
