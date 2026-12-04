@@ -139,6 +139,11 @@ normal final drain.
   frame). It is a fixed cadence for measuring a GPU's response to each worker, not an
   adaptive rule; combine with `--max-workers-per-gpu` and, to isolate it,
   `--worker-admission-gpu-threshold-percent 0`. All safety guards still apply.
+- Supervisor loop: per-poll bookkeeping is bounded by the active leases, not by the
+  number of finished frames (incremental open-frame set and heap in the ledger;
+  collection returns the frames it committed). Work per loop iteration, excluding the
+  poll sleep, is written per second to `loop-timing.jsonl`; the manifest's
+  `supervisor_loop` gives the mean and maximum overall and per third of the run.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
   the cooperative grace; a second signal sends the interrupt to owned workers
   at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its
