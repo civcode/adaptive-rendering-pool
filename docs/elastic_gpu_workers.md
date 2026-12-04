@@ -33,7 +33,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
-| Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (20 s windows, 5 s settle) |
+| Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (10 s windows, 5 s settle) |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -99,20 +99,20 @@ normal final drain.
   External end-to-end timing still needs a wrapper timing the `arp` process.
 - Round admission (`--worker-admission-power-threshold-percent`, policy
   `arp.power_admission_threshold_percent`, default 4, 0 disables; window
-  `arp.power_admission_window_seconds` 20; settle `arp.power_admission_settle_seconds` 5;
+  `arp.power_admission_window_seconds` 10; settle `arp.power_admission_settle_seconds` 5;
   utilization limit `arp.power_admission_utilization_percent` 90 and rise
   `arp.power_admission_min_utilization_rise_points` 2; not used for exact counts):
   - The first worker on a GPU is never gated. Extra workers start only in rounds.
-  - *Before*: once no worker has changed on any GPU for 25 s, the last 20 s are every
+  - *Before*: once no worker has changed on any GPU for 15 s, the last 10 s are every
     GPU's before-window.
   - *Start*: every GPU still growing (warm workers, below its ceiling, VRAM and RAM
     permitting, not capped) starts one worker. A GPU that cannot start within 20 s
     sits the round out.
-  - *After*: 20 s from 5 s after the last new worker's first frame, the same window for
+  - *After*: 10 s from 5 s after the last new worker's first frame, the same window for
     every GPU. Identical GPUs are thus measured under identical conditions, and load
     on the shared host is part of the measurement.
   - *Per GPU*: three signals, each with an uncertainty from its own window (spread of
-    five 4 s sub-windows): frame rate and median power (relative rise, threshold 4%),
+    five 2 s sub-windows): frame rate and median power (relative rise, threshold 4%),
     and mean utilization (rise in points, threshold 2, only while the before-window
     is below 90%). The signal with the smallest uncertainty relative to its threshold
     decides: keep if it reaches the threshold, otherwise retire the worker
@@ -144,6 +144,12 @@ normal final drain.
   collection returns the frames it committed). Work per loop iteration, excluding the
   poll sleep, is written per second to `loop-timing.jsonl`; the manifest's
   `supervisor_loop` gives the mean and maximum overall and per third of the run.
+  Frame verification (PNG decode and SHA256) runs on four background threads; the
+  loop only submits records of the current lease and commits finished verifications,
+  waiting for them only at boundaries where no further record can arrive (idle
+  acknowledgement, worker exit, cleanup). A pass that did nothing sleeps for the poll
+  interval (0.02 s) or until a verification finishes; otherwise the next pass starts
+  at once.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
   the cooperative grace; a second signal sends the interrupt to owned workers
   at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its
@@ -204,7 +210,7 @@ Advanced timings belong in `scheduling`, not on the command line:
 | --- | ---: |
 | `max_frames_per_batch` | 4 |
 | `target_batch_seconds` | 2 |
-| `supervisor_poll_interval_seconds` | 0.1 (max 1) |
+| `supervisor_poll_interval_seconds` | 0.02 (max 1); the loop sleeps only when a pass did nothing |
 | `device_poll_interval_seconds` | 2 (max 2) |
 | `feedback_interval_seconds` | 2 |
 | `slot_relaunch_delay_seconds` | 2 |

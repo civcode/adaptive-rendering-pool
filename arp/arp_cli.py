@@ -401,7 +401,7 @@ def resolve(a):
     internal = {
         'max_frames_per_batch': ('batch_frames', 4),
         'target_batch_seconds': ('target_batch_seconds', 2.),
-        'supervisor_poll_interval_seconds': ('poll', .1),
+        'supervisor_poll_interval_seconds': ('poll', .02),
         'device_poll_interval_seconds': ('device_poll', 2.),
         'feedback_interval_seconds': ('feedback_seconds', 2.),
         'slot_relaunch_delay_seconds': ('restart_delay', 2.),
@@ -422,7 +422,7 @@ def resolve(a):
         raise ValueError('denoise must be scene, on or off')
     if any(v not in ('scene', 'gpu', 'cpu') for v in (a.denoise_device, defaults['denoise_device'])):
         raise ValueError('denoise-device must be scene, gpu or cpu')
-    window = arp.get('power_admission_window_seconds', 20)
+    window = arp.get('power_admission_window_seconds', 10)
     settle = arp.get('power_admission_settle_seconds', 5)
     util_limit = arp.get('power_admission_utilization_percent', 90)
     util_rise = arp.get('power_admission_min_utilization_rise_points', 2)

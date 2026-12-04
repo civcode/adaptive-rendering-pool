@@ -7,7 +7,7 @@
     "max_workers_per_gpu": 8,
     "cpu_admission_threshold_percent": 80,
     "power_admission_threshold_percent": 4,
-    "power_admission_window_seconds": 20,
+    "power_admission_window_seconds": 10,
     "power_admission_settle_seconds": 5,
     "power_admission_utilization_percent": 90,
     "power_admission_min_utilization_rise_points": 2,
@@ -28,7 +28,7 @@
   "scheduling": {
     "max_frames_per_batch": 4,
     "target_batch_seconds": 2,
-    "supervisor_poll_interval_seconds": 0.1,
+    "supervisor_poll_interval_seconds": 0.02,
     "device_poll_interval_seconds": 2,
     "feedback_interval_seconds": 2,
     "slot_relaunch_delay_seconds": 2,

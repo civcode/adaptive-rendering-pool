@@ -4,6 +4,7 @@ Linux read-only telemetry, complete-frame leases and cooperative shutdown.
 """
 from collections import Counter, deque
 from copy import copy
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
@@ -293,6 +294,9 @@ def cooperative_exit(worker, returncode):
     return worker.stop_stage > 0 and returncode in (1, 2, -signal.SIGINT, -signal.SIGTERM)
 
 
+VERIFY_THREADS = 4           # frame verification threads (PNG decode and SHA256)
+
+
 def loop_timing_summary(rows, path):
     """Supervisor loop work per iteration (ms), overall and per third of the run.
 
@@ -446,34 +450,91 @@ def spawn(opts, scene, key, device, threads, identity, session, lock_fd, note):
     return Worker(key, name, device, directory, proc, log)
 
 
-def collect(worker, ledger, identity, opts, note):
-    """Only records belonging to the current lease and worker may commit.
+def _check_record(worker, ledger, frame, record):
+    """Cheap lease/identity checks on the main thread before the image is verified."""
+    if (int(record['frame_id']) != frame or record.get('worker') != worker.name
+            or not record.get('sha256')
+            or Path(record['path']).resolve() != (worker.directory/('frame_%05d.png' % frame)).resolve()):
+        raise ValueError('record does not match worker/frame lease')
+    if (record.get('backend') != worker.device.backend.upper()
+            or record.get('device') != worker.device.backend.lower()
+            or record.get('bdf') != worker.device.bdf or record.get('token') != worker.lease_token
+            or record.get('threads') != ledger.grants[worker.key]):
+        raise ValueError('record does not match assigned GPU/backend/token/thread grant')
 
-    Returns the frames committed by this call (cost bounded by the worker's lease).
+
+RECORD_ERRORS = (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError)
+
+
+class RecordCollector:
+    """Commit validated frames; image verification (PNG decode and SHA256) runs on a
+    thread pool so the supervisor loop is not held up by it (report 0021: about
+    118 ms of loop work per iteration at 135 fps, most of it verification).
+
+    Only records of the worker's current lease and lease token commit, and only on the
+    main thread. `collect(worker, wait=True)` waits for that worker's verifications,
+    for boundaries where no further records may arrive (idle acknowledgement, exit).
     """
-    committed = []
-    for frame in sorted(ledger.leases.get(worker.key, ())):
-        record = read_json(worker.directory / ('record-%05d.json' % frame))
-        if record is None:
-            continue
-        try:
-            if (int(record['frame_id']) != frame or record.get('worker') != worker.name
-                    or not record.get('sha256')
-                    or Path(record['path']).resolve() != (worker.directory/('frame_%05d.png' % frame)).resolve()):
-                raise ValueError('record does not match worker/frame lease')
-            if (record.get('backend') != worker.device.backend.upper()
-                    or record.get('device') != worker.device.backend.lower()
-                    or record.get('bdf') != worker.device.bdf or record.get('token') != worker.lease_token
-                    or record.get('threads') != ledger.grants[worker.key]):
-                raise ValueError('record does not match assigned GPU/backend/token/thread grant')
-            record = validate_record(record, worker.directory, identity, opts.width, opts.height)
+    def __init__(self, ledger, identity, opts, note, threads=4, executor=None):
+        self.ledger, self.identity, self.opts, self.note = ledger, identity, opts, note
+        self.threads = threads
+        self.executor = executor or ThreadPoolExecutor(max_workers=threads, thread_name_prefix='render-verify')
+        self.inflight = {}         # worker key -> {frame: (future, lease token)}
+
+    def futures(self):
+        return [f for frames in self.inflight.values() for f, _ in frames.values()]
+
+    def pending(self, worker):
+        return len(self.inflight.get(worker.key, ()))
+
+    def collect(self, worker, wait=False):
+        """Submit new records of the worker's lease and commit finished verifications.
+        Returns the frames committed by this call."""
+        ledger, inflight = self.ledger, self.inflight.setdefault(worker.key, {})
+        for frame in sorted(ledger.leases.get(worker.key, ())):
+            if frame in inflight:
+                continue
+            record = read_json(worker.directory / ('record-%05d.json' % frame))
+            if record is None:
+                continue
+            try:
+                _check_record(worker, ledger, frame, record)
+            except RECORD_ERRORS as exc:
+                self.note('INVALID_FRAME', worker.key, frame, str(exc))
+                worker.request_stop('invalid frame')
+                continue
+            inflight[frame] = (self.executor.submit(validate_record, record, worker.directory, self.identity,
+                                                    self.opts.width, self.opts.height), worker.lease_token)
+        committed = []
+        for frame, (future, token) in sorted(inflight.items()):
+            if not wait and not future.done():
+                continue
+            del inflight[frame]
+            try:
+                record = future.result()
+            except RECORD_ERRORS as exc:
+                self.note('INVALID_FRAME', worker.key, frame, str(exc))
+                worker.request_stop('invalid frame')
+                continue
+            # A lease released or reassigned meanwhile (stop, exit) no longer accepts it.
+            if token != worker.lease_token or frame not in ledger.leases.get(worker.key, ()):
+                continue
             ledger.complete(worker.key, record)
             worker.completed += 1
             committed.append(frame)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError) as exc:
-            note('INVALID_FRAME', worker.key, frame, str(exc))
-            worker.request_stop('invalid frame')
-    return committed
+        return committed
+
+    def close(self):
+        self.executor.shutdown(wait=True)
+
+
+def collect(worker, ledger, identity, opts, note):
+    """Synchronous collection (compatibility): verify and commit the worker's records."""
+    collector = RecordCollector(ledger, identity, opts, note, threads=1)
+    try:
+        return collector.collect(worker, wait=True)
+    finally:
+        collector.close()
 
 
 def weighted_observation(window, keys):
@@ -562,6 +623,8 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     started = time.monotonic()
     started_utc = datetime.now(timezone.utc).isoformat()
     initial_done = len(ledger.done)
+    collector = RecordCollector(ledger, identity, opts, note, threads=VERIFY_THREADS)
+    progress = False
     completed_by_gpu = {}
     for row in ledger.done.values():
         completed_by_gpu[row.get('bdf')] = completed_by_gpu.get(row.get('bdf'), 0) + 1
@@ -712,11 +775,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         admission.confirm_release(bdf)
                     event('capacity-release-confirmed', bdf=bdf, pid=pid, free_bytes=free)
 
-    def collect_owned(worker):
-        nonlocal exact_deadline
+    def collect_owned(worker, wait=False):
+        nonlocal exact_deadline, progress
         was_warmed = worker.completed > 0
-        new = collect(worker, ledger, identity, opts, note)
+        new = collector.collect(worker, wait=wait)
         if new:
+            progress = True
             seconds = time.monotonic()-started
             with completions_path.open('a') as f:
                 for frame in new:
@@ -789,6 +853,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
         while ledger.pending_count or ledger.leases:
             now = time.monotonic()
             loop_started = now
+            progress = False
             for w in workers.values():
                 w.refresh_status()
             # If the process that launched this supervisor disappeared, do not keep rendering as an orphan.
@@ -818,7 +883,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 rc = worker.process.poll()
                 if rc is not None:
                     # A final record may have been atomically published just before exit.
-                    collect_owned(worker)
+                    collect_owned(worker, wait=True)
                     refusal_record = None
                     if worker.reason == 'startup capacity withdrawal' and rc == 0 and worker.stop_stage == 0:
                         refusal_record = dict(kind='supervisor-pre-first-frame',
@@ -874,7 +939,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 if (key in ledger.leases and worker.stop_at is None and
                         status.get('state') == 'idle' and status.get('token') == worker.token):
                     # An idle acknowledgement means no more records will arrive.
-                    collect_owned(worker)
+                    collect_owned(worker, wait=True)
                     if ledger.leases.get(key):
                         worker.request_stop('invalid frame')
                     else:
@@ -1259,6 +1324,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 worker.lease_token = worker.token
                 atomic_json(worker.assignment, dict(action='batch', token=worker.token, frames=batch, threads=threads))
                 note('ASSIGN', key, 'frames', batch, 'threads', threads)
+                progress = True
 
             if stop:
                 note('STOP', stop)
@@ -1273,7 +1339,13 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 loop_busy = []
             loop_second = second
             loop_busy.append(busy)
-            time.sleep(opts.poll)
+            if not progress:
+                # Nothing happened: wait for the poll interval, or less if a verification finishes.
+                pending = collector.futures()
+                if pending:
+                    concurrent.futures.wait(pending, timeout=opts.poll, return_when=concurrent.futures.FIRST_COMPLETED)
+                else:
+                    time.sleep(opts.poll)
     finally:
         if nvml is not None:
             nvml.close()
@@ -1309,7 +1381,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                     stop = stop or 'GPU memory telemetry lost during cleanup'
                             worker.advance_stop(opts.stop_grace)
                             continue
-                        collect_owned(worker)
+                        collect_owned(worker, wait=True)
                         ledger.release(key)
                         record_runtime(worker)
                         event('exit', worker, returncode=rc,
@@ -1365,12 +1437,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             if not (stop and stop.startswith('Stopped (safety)')):
                 stop = 'required layout unsatisfied: ' + (stop or 'incomplete frames')
             event('exact-layout-unsatisfied', reason=stop)
+    collector.close()
     elapsed = time.monotonic()-started
     if loop_busy and loop_second is not None:
         loop_summary.append((loop_second, len(loop_busy), 1000 * sum(loop_busy) / len(loop_busy),
                              1000 * max(loop_busy)))
     return dict(stop=stop, elapsed_seconds=elapsed,
-                supervisor_loop=loop_timing_summary(loop_summary, loop_timing_path),
+                supervisor_loop=dict(loop_timing_summary(loop_summary, loop_timing_path),
+                                     verify_threads=collector.threads, poll_seconds=opts.poll),
                 throughput=throughput_summary(completion_times, admission_events, elapsed),
                 worker_runtime=worker_runtime,
                 completed=len(ledger.done), exhausted=sorted(ledger.exhausted),
