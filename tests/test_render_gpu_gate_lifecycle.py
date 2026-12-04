@@ -133,11 +133,13 @@ class GpuGateLifecycleTests(unittest.TestCase):
             return {b: {w.process.pid: 1 << 30 for w in self.spawned
                         if w.device.bdf == b and w.process.returncode is None} for b in LAYOUT}
 
-        admission = WorkerAdmission(LAYOUT, 0, o.worker_vram_reserve_bytes, dict.fromkeys(LAYOUT, 512 << 20),
+        admission = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes, dict.fromkeys(LAYOUT, 512 << 20),
                                     up=0., down=3., cooldown=0.)
         ledger = Ledger(range(1, n + 1))
         with patch('arp.render_pool_host.amd_busy_percent',
-                   side_effect=lambda bdf: min(100., self.live(bdf) * share[bdf])):
+                   side_effect=lambda bdf: min(100., self.live(bdf) * share[bdf])), \
+             patch('arp.render_pool_host.amd_power_watts',
+                   side_effect=lambda bdf: 20. + 50. * self.live(bdf)):
             summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
                                lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
                                sampler=Sampler(), safety=Safety(), memory=lambda: 65536,
@@ -184,6 +186,23 @@ class GpuGateLifecycleTests(unittest.TestCase):
     def test_missing_utilization_blocks_extra_workers_only(self):
         admission = self.run_pool(options(), {A: float('nan'), B: float('nan')}, n=150)
         self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
+
+    def test_step_schedule_adds_a_worker_per_interval_up_to_the_ceiling_and_logs_power(self):
+        import json
+        o = options(gpu_admission=None, worker_step_seconds=.4, gpu_worker_layout={A: 3, B: 3})
+        admission = self.run_pool(o, {A: 100., B: 100.}, n=500)
+        self.assertEqual(admission['peak_workers'], {A: 3, B: 3})
+        self.assertEqual(admission['step_schedule'], dict(enabled=True, seconds=.4))
+        events = admission['events']
+        for bdf in (A, B):
+            warms = [e['seconds'] for e in events if e['action'] == 'warm' and e['bdf'] == bdf]
+            spawns = [e['seconds'] for e in events if e['action'] == 'spawn' and e['bdf'] == bdf]
+            for previous_warm, spawn in zip(warms, spawns[1:]):
+                self.assertGreaterEqual(spawn - previous_warm, .4 - 1e-6)
+        rows = [json.loads(line) for line in Path(admission['gpu_samples']['path']).read_text().splitlines()]
+        self.assertTrue(rows)
+        self.assertTrue(all(r['power_w'] == 20. + 50. * r['workers'] for r in rows))
+        self.assertEqual(max(r['warm_workers'] for r in rows if r['bdf'] == A), 3)
 
 
 if __name__ == '__main__':

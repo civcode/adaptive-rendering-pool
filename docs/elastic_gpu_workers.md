@@ -113,6 +113,14 @@ normal final drain.
   GPU. Every reading goes to `gpu-samples.jsonl`; each spawn event carries the
   observation, and the manifest records settings and blocked episodes under
   `worker_admission.gpu_admission`. Utilization never stops or retires workers.
+- GPU telemetry: every job samples each GPU every 0.5 s (utilization; power from
+  amdgpu hwmon `power1_average` or NVML) into `gpu-samples.jsonl` with the GPU's live
+  and warm worker counts (manifest `worker_admission.gpu_samples`). Diagnostics only.
+- Experiments: `--worker-step-seconds S` lets another worker start on a GPU only S
+  seconds after that GPU's last worker change (normally the previous worker's first
+  frame). It is a fixed cadence for measuring a GPU's response to each worker, not an
+  adaptive rule; combine with `--max-workers-per-gpu` and, to isolate it,
+  `--worker-admission-gpu-threshold-percent 0`. All safety guards still apply.
 - Stopping: the first SIGINT/SIGTERM drains workers at frame boundaries within
   the cooperative grace; a second signal sends the interrupt to owned workers
   at once (`URGENT_STOP`) instead of after the grace. Blender still finishes its

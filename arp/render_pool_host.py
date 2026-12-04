@@ -25,7 +25,7 @@ import uuid
 from arp import render_scheduler as rs
 from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
 from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
-from arp.render_gpu_gate import GpuUtilizationGate
+from arp.render_gpu_gate import GpuUtilizationGate, StepSchedule
 from arp.render_nvml import NvmlUtilization
 from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
 from arp.render_capacity import process_vram_snapshot, capacity_refusal
@@ -301,6 +301,28 @@ def amd_busy_percent(bdf):
     return value if 0 <= value <= 100 else None
 
 
+_AMD_POWER = {}
+
+
+def amd_power_watts(bdf):
+    """amdgpu average board power (hwmon power1_average, else power1_input) in watts, or None."""
+    path = _AMD_POWER.get(bdf)
+    if path is None:
+        base = Path('/sys/bus/pci/devices') / bdf / 'hwmon'
+        try:
+            candidates = sorted(base.glob('hwmon*/power1_average')) or sorted(base.glob('hwmon*/power1_input'))
+        except OSError:
+            candidates = []
+        if not candidates:
+            return None
+        path = _AMD_POWER[bdf] = candidates[0]
+    try:
+        value = int(path.read_text()) / 1e6
+    except (OSError, ValueError):
+        return None
+    return value if 0 <= value < 10000 else None
+
+
 def configured_admission(opts, policy):
     layout = opts.gpu_worker_layout
     floors, groups, nvidia = {}, {}, set()
@@ -548,9 +570,14 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     gpu_samples_path = session/'gpu-samples.jsonl'
     # NVIDIA utilization through NVML at the AMD cadence; nvidia-smi from the
     # device probe (every device poll) only if NVML is unavailable.
-    nvml = nvml_factory(admission.optional_devices) if gpu_gate is not None and admission.optional_devices else None
+    step_seconds = getattr(opts, 'worker_step_seconds', None)
+    step_gate = StepSchedule(step_seconds) if step_seconds and not admission.required else None
+    admission.step_gate = step_gate
+    # Per-GPU utilization and power are sampled every 0.5 s for every job (diagnostics);
+    # only the utilization gate, if enabled, uses them for decisions.
+    nvml = nvml_factory(admission.optional_devices) if admission.optional_devices else None
     if nvml is not None and not nvml.available:
-        note('NVML_UNAVAILABLE', nvml.error, 'NVIDIA utilization from nvidia-smi every device poll')
+        note('NVML_UNAVAILABLE', nvml.error, 'NVIDIA utilization from nvidia-smi every device poll; no NVIDIA power')
     use_nvml = nvml is not None and nvml.available
     metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='render-metrics')
     metrics_future = None
@@ -578,15 +605,20 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                        pid=worker.process.pid, backend=worker.device.backend.upper())
         admission_events.append(row)
         note('WORKER_ADMISSION', row)
-        if gpu_gate is not None and worker is not None and action in (
-                'spawn', 'warm', 'drain', 'interrupt', 'exit'):
+        if worker is not None and action in ('spawn', 'warm', 'drain', 'interrupt', 'exit'):
             # Utilization from before this change describes another worker count.
-            gpu_gate.membership_changed(worker.device.bdf, time.monotonic())
+            for gate in (gpu_gate, step_gate):
+                if gate is not None:
+                    gate.membership_changed(worker.device.bdf, time.monotonic())
 
-    def record_gpu_sample(bdf, at, percent, source):
-        # Every raw utilization sample, so the GPU admission filter can be replayed.
+    def record_gpu_sample(bdf, at, percent, source, power_w=None):
+        # Every raw utilization (and power) sample, with the GPU's live and warm worker
+        # counts, so admission filters and power responses can be replayed offline.
+        live = [w for w in workers.values() if w.device.bdf == bdf and w.process.returncode is None]
         with gpu_samples_path.open('a') as f:
-            f.write(json.dumps(dict(seconds=at-started, bdf=bdf, percent=percent, source=source),
+            f.write(json.dumps(dict(seconds=at-started, bdf=bdf, percent=percent, source=source,
+                                    power_w=power_w, workers=len(live),
+                                    warm_workers=sum(w.completed > 0 for w in live)),
                                sort_keys=True)+'\n')
 
     def nv_entry(bdf):
@@ -978,16 +1010,17 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 if cpu_gate_blocked and not cpu_gate.observation(time.monotonic())['blocked']:
                     note('CPU_ADMISSION_RESUMED', cpu_gate.observation(time.monotonic()))
                     cpu_gate_blocked = False
-                if gpu_gate is not None:
-                    for bdf in amd_layout:
-                        busy_time, busy = time.monotonic(), amd_busy_percent(bdf)
+                for bdf in amd_layout:
+                    busy_time, busy = time.monotonic(), amd_busy_percent(bdf)
+                    if gpu_gate is not None:
                         gpu_gate.add(bdf, busy_time, busy)
-                        record_gpu_sample(bdf, busy_time, busy, 'amdgpu sysfs')
-                    if use_nvml:
-                        for bdf in sorted(admission.optional_devices):
-                            busy_time, busy = time.monotonic(), nvml.read(bdf)
+                    record_gpu_sample(bdf, busy_time, busy, 'amdgpu sysfs', amd_power_watts(bdf))
+                if use_nvml:
+                    for bdf in sorted(admission.optional_devices):
+                        busy_time, busy = time.monotonic(), nvml.read(bdf)
+                        if gpu_gate is not None:
                             gpu_gate.add(bdf, busy_time, busy)
-                            record_gpu_sample(bdf, busy_time, busy, 'nvml')
+                        record_gpu_sample(bdf, busy_time, busy, 'nvml', nvml.read_power(bdf))
                 last_sample = now
             if now - last_feedback >= opts.feedback_seconds:
                 observation = weighted_observation(window, desired)
@@ -1239,6 +1272,11 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     final_required_worker_bytes={b: admission.required_bytes(b) for b in admission.layout},
                     capacity_refusals=capacity_refusals, retry_after_free_bytes=admission.retry_after,
                     unconfirmed_refusal_pids=sorted('%s pid %d' % key for key in refused_pids),
+                    gpu_samples=dict(path=str(gpu_samples_path) if gpu_samples_path.exists() else None,
+                                     interval_seconds=.5, nvidia_source=('nvml' if use_nvml else None),
+                                     fields='seconds, bdf, percent, power_w, workers, warm_workers, source'),
+                    step_schedule=(dict(enabled=True, seconds=step_gate.seconds) if step_gate is not None
+                                   else dict(enabled=False)),
                     gpu_admission=(dict(enabled=True, threshold_percent=gpu_gate.threshold,
                                         window_seconds=gpu_gate.window, max_age_seconds=gpu_gate.max_age,
                                         min_samples=gpu_gate.min_samples, amd_sample_interval_seconds=.5,
