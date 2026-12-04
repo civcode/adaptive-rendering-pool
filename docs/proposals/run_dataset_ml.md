@@ -148,3 +148,12 @@ so they do not bias the evaluation on real jobs.
 - The scan is read-only: background Blender with autoexec off, never rendering or saving. It runs before any worker, under the pool lock, with a timeout and cooperative stop.
 - No prediction changes ARP's behaviour before Phase 3, and even then only as a starting layout with all guards active.
 - Collection never fails a job: record or scan errors are noted and skipped.
+
+## Decisions (Human User, 2026-12-04)
+
+1. Independent labels: every 5th run of a job converges from scratch automatically
+   (the 4 runs before it were seeded from a profile), in addition to `--reconverge`.
+   Counted per job key from the profile store; policy key `profile_reconverge_every`
+   (5, 0 disables). The run still writes a profile, so the next 4 runs use the fresh layout.
+2. Synthetic scenes: not now; revisit once enough real-world data exists.
+3. Order: Phase 0 is implemented after report 0024.
