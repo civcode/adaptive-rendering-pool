@@ -270,8 +270,13 @@ def _table(db, name, rows):
     if not columns:
         return
     db.execute('CREATE TABLE "%s" (%s)' % (name, ', '.join('"%s"' % c for c in columns)))
+    def sqlite_value(value):
+        if isinstance(value, (list, dict)):
+            return json.dumps(value)
+        return int(value) if isinstance(value, bool) else value
+
     db.executemany('INSERT INTO "%s" VALUES (%s)' % (name, ', '.join('?' * len(columns))),
-                   [[r.get(c) if not isinstance(r.get(c), bool) else int(r[c]) for c in columns] for r in rows])
+                   [[sqlite_value(r.get(c)) for c in columns] for r in rows])
 
 
 def build_sqlite(folder=None, out=None):

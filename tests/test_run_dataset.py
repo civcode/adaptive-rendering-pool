@@ -126,7 +126,9 @@ class RecordTests(unittest.TestCase):
 
     def test_sqlite_is_rebuilt_from_records(self):
         folder = self.root/'dataset'
-        rd.write_record(self.make(), folder)
+        record = self.make()
+        record['scaling'][0].update(before_window=[10., 30.], after_window=[40., 60.])
+        rd.write_record(record, folder)
         rd.write_record(self.make(complete=False), folder)
         (folder/'broken.json').write_text('{')
         path, count, skipped = rd.build_sqlite(folder)
@@ -139,6 +141,9 @@ class RecordTests(unittest.TestCase):
                               'using (run_id) where r.complete = 1 order by g.bdf').fetchall()
             self.assertEqual(rows, [(A, 2, 'limited', 20.), (B, 1, 'rule', 21.)])
             self.assertEqual(db.execute('select count(*) from scaling').fetchone()[0], 4)
+            windows = db.execute('select before_window, after_window from scaling '
+                                 'where before_window is not null').fetchone()
+            self.assertEqual([json.loads(w) for w in windows], [[10., 30.], [40., 60.]])
         finally:
             db.close()
         rd.build_sqlite(folder)       # rebuilding replaces the derived file
