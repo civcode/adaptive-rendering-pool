@@ -77,4 +77,5 @@ Turn holder: Chat AI — report 0026 received; no handoff open
 - Handoff 0026 (Human User request): 5-minute native check of the scan fixes (unreadable image count, warnings, render.saved) and record fields (run-relative times, label kinds).
 - Report 0026 (4f031db): complete. Native scans confirmed unreadable-image counting (small: 1 unreadable, warning kept), complete large-scene totals, render.saved; record times run-relative; label kinds set. Agent fixed SQLite binding of list values (scaling windows); Chat AI reran the full suite: 260 passed.
 - Run dataset Phase 0 is validated. Data collection continues with real jobs; Phase 1 (describe) after about 30 runs across distinct scenes.
-- Next: Human User direction. Backlog: reservation-based admission; merged NVIDIA queries / NVML; parallel input hashing.
+- Merge preparation (Human User decisions 2026-12-04): README status rewritten for 0.2.0.dev0 with a run-dataset notice (data collection stays on by default); version 0.2.0.dev0; license GPL-3.0-or-later (LICENSE, classifier, README; Blender asks bpy scripts be GPL-compatible). GitHub description and topics drafted; setting them through the session proxy is refused, so the Human User sets them.
+- Next: merge to main only when the Human User says so (fast-forward). Backlog: reservation-based admission; merged NVIDIA queries / NVML; parallel input hashing.
