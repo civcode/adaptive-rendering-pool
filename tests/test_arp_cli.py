@@ -43,9 +43,20 @@ class StrictArpCliTests(unittest.TestCase):
         self.assertEqual((b.admission.total_limit, b.threads_per_worker, b.cpu_admission_threshold,
                           b.worker_scale_up_seconds, b.fps), (None, 4, 75, 2, 24))
 
+    def test_job_profile_options(self):
+        a, _ = arguments(BASE)
+        self.assertEqual((a.profile, a.profile_key, a.profile_store, a.reconverge), ('auto', None, None, False))
+        self.assertEqual((a.profile_drift_percent, a.profile_storage_floor_gib), (25., 50.))
+        b, _ = arguments(BASE + ['--profile', 'require', '--profile-key', 'shot_010', '--profile-store', '/tmp/p',
+                                 '--reconverge'])
+        self.assertEqual((b.profile, b.profile_key, b.profile_store, b.reconverge),
+                         ('require', 'shot_010', '/tmp/p', True))
+        self.reject(BASE + ['--profile', 'sometimes'])
+        self.reject(BASE + ['--profile-key', ' '], 'profile-key')
+
     def test_power_admission_threshold(self):
         a, _ = arguments(BASE)
-        self.assertEqual(a.power_admission, dict(threshold=.04, window=10., settle=5., util_limit=90., min_util_rise=2.))
+        self.assertEqual(a.power_admission, dict(threshold=.04, window=20., settle=5., util_limit=90., min_util_rise=2.))
         b, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '6'])
         self.assertAlmostEqual(b.power_admission['threshold'], .06)
         c, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '0'])
