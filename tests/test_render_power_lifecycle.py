@@ -114,7 +114,7 @@ class PowerLifecycleTests(unittest.TestCase):
                    for w in self.spawned)
 
     def run_pool(self, o, power, frame_seconds=.05, n=1500, process_poll=.02, memory=65536,
-                 rss=lambda process: None, gpu_fps=None):
+                 rss=lambda process: None, gpu_fps=None, sampler=None, required=False):
         session = self.root/'session'
         session.mkdir()
         gpus = {b: TimedGpu((gpu_fps or {}).get(b, 1000.)) for b in LAYOUT}
@@ -136,13 +136,14 @@ class PowerLifecycleTests(unittest.TestCase):
                         if w.device.bdf == b and w.process.returncode is None} for b in LAYOUT}
 
         admission = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes,
-                                    dict.fromkeys(LAYOUT, 512 << 20), up=0., down=3., cooldown=0.)
+                                    dict.fromkeys(LAYOUT, 512 << 20), up=0., down=3., cooldown=0.,
+                                    required=required)
         ledger = Ledger(range(1, n + 1))
         with patch('arp.render_pool_host.amd_busy_percent', side_effect=lambda bdf: None), \
              patch('arp.render_pool_host.amd_power_watts', side_effect=lambda bdf: power[bdf](self.warm(bdf))):
             summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
                                lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
-                               sampler=Sampler(), safety=Safety(), memory=lambda: memory,
+                               sampler=sampler or Sampler(), safety=Safety(), memory=lambda: memory,
                                vram_probe=lambda b: 30 << 30, process_probe=process_probe,
                                process_poll=process_poll, admission=admission, rss_probe=rss)
         self.assertIsNone(summary['stop'])
@@ -218,6 +219,35 @@ class PowerLifecycleTests(unittest.TestCase):
                                   memory=4096 + 1536)  # room for one worker at peak, not two
         self.assertFalse(self.starts_overlap(admission))
         self.assertEqual(admission['peak_workers'], {A: 3, B: 3})
+
+    def test_exact_layout_starts_workers_in_parallel_across_gpus(self):
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        # First frames take longer than the 0.5 s RSS sampling, so the learned RSS is
+        # known before the second wave of starts (as with real scenes).
+        admission = self.run_pool(options(power_admission=None, gpu_worker_layout={A: 2, B: 2}), power,
+                                  n=60, frame_seconds=.8, rss=lambda process: 1 << 30, required=True)
+        self.assertEqual(admission['peak_workers'], {A: 2, B: 2})
+        self.assertTrue(admission['full_layout_warmed'])
+        self.assertTrue(self.starts_overlap(admission))
+
+    def test_cpu_headroom_keeps_the_next_worker_from_overshooting_the_gate(self):
+        test = self
+
+        class LoadedSampler:
+            """Each live worker uses 6 of 32 cores on top of a 2-core base."""
+            cpus = set(range(32))
+
+            def sample(self, pids):
+                live = sum(w.process.returncode is None for w in test.spawned)
+                return dict(host_busy=2. + 6. * live, demand={k: 6. for k in pids}, capacity=32, seconds=.5)
+
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        admission = self.run_pool(options(power_admission=None, gpu_worker_layout={A: 4, B: 4}), power,
+                                  n=120, frame_seconds=.8, rss=lambda process: 1 << 30, sampler=LoadedSampler())
+        # 3 workers: 20 of 32 cores (62.5%); a 4th would make 26 (81%), above the 80% gate.
+        self.assertEqual(sum(admission['peak_workers'].values()), 3)
+        self.assertGreater(admission['cpu_admission']['headroom_blocked_decisions'], 0)
+        self.assertEqual(admission['cpu_admission']['last_worker_cpu_cores'], 6.)
 
 
 if __name__ == '__main__':

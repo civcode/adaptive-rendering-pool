@@ -259,14 +259,12 @@ class WorkerAdmission:
             self.good.clear()
             return Decision()
         # Per GPU: a GPU below its reserve, or with a worker still starting or stopping,
-        # gets no new worker; other GPUs are unaffected (VRAM is per GPU). Exact
-        # layouts keep the global one-start-at-a-time ramp.
+        # gets no new worker; other GPUs are unaffected (VRAM is per GPU). Exact layouts
+        # start in parallel across GPUs too; their slots still render only once the
+        # whole layout is warm (dispatch_allowed).
         blocked = {b for b, keys in by_device.items()
                    if keys and (free[b] < self.reserve_for(b)
                                 or any(not live[k].warmed or live[k].stopping for k in keys))}
-        if self.required and blocked:
-            self.good.clear()
-            return Decision()
         for b in blocked:
             self.good.pop(b, None)
         if not pending:

@@ -32,7 +32,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Live VRAM reserve | 512 MiB per GPU (minimum 512; a device's larger `min_free_mib` applies to that GPU). Launch needs measured worker peak + reserve; below the reserve one worker retires; below half of it workers are interrupted |
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
-| Rolling host CPU launch inhibit | 80%; no CPU-based stop |
+| Rolling host CPU launch inhibit | 80%, current load and, for elastic jobs, projected load of the workers about to start; no CPU-based stop |
 | Worker admission | synchronized rounds: every GPU still growing adds one worker at the same time; per GPU the most precise of frame rate, median power and utilization (below 90%) must rise ≥ 4% (2 points for utilization), else the worker is retired and the GPU capped; growth stops if the pool's total frame rate does not follow (10 s windows, 5 s settle) |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
@@ -129,7 +129,8 @@ normal final drain.
   this job for the new worker and every worker still starting; until one warmed
   worker's RSS is known, only one worker starts at a time. Short RAM before a start
   waits instead of stopping the job (the running RAM floor guard still stops it).
-  Exact (`--gpu-worker-counts`) jobs keep the global one-at-a-time ramp. Manifest:
+  Exact (`--gpu-worker-counts`) jobs start in parallel across GPUs the same way; their
+  slots render only once the whole layout is warm. Manifest:
   `worker_admission.host_ram`.
 - GPU telemetry: every job samples each GPU every 0.5 s (utilization; power from
   amdgpu hwmon `power1_average` or NVML) into `gpu-samples.jsonl` with the GPU's live
@@ -139,6 +140,13 @@ normal final drain.
   frame). It is a fixed cadence for measuring a GPU's response to each worker, not an
   adaptive rule; combine with `--max-workers-per-gpu` and, to isolate it,
   `--worker-admission-gpu-threshold-percent 0`. All safety guards still apply.
+- CPU headroom (elastic jobs): besides the rolling host CPU gate (80%), a launch needs
+  the projected load to stay below the gate: the latest host CPU (or the 3 s average if
+  higher) plus, for the new worker and every worker still starting, the largest mean
+  CPU of any warm worker, all measured from `/proc` like the gate. A round opens only
+  if the projection for all its candidates fits, so identical GPUs stay equal; otherwise
+  it waits (`CPU_ROUND_DEFERRED`). Manifest `cpu_admission`: `headroom_blocked_decisions`,
+  `round_deferrals`, `last_worker_cpu_cores`. CPU temperature is not used.
 - Supervisor loop: per-poll bookkeeping is bounded by the active leases, not by the
   number of finished frames (incremental open-frame set and heap in the ledger;
   collection returns the frames it committed). Work per loop iteration, excluding the
