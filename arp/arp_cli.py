@@ -148,6 +148,10 @@ def build_parser():
     profile.add_argument('--profile-store', help='profile folder (default ~/.local/state/arp/profiles)')
     profile.add_argument('--reconverge', action='store_true',
                          help='ignore the stored layout for this run (still write a new profile)')
+    dataset = p.add_argument_group('run dataset (experiment: local record of every run)')
+    dataset.add_argument('--dataset', choices=['on', 'off'],
+                         help='on (default): write a run record and scan scene features; off: neither')
+    dataset.add_argument('--dataset-dir', help='run record folder (default ~/.local/state/arp/dataset)')
     p.add_argument('--dry-run', action='store_true',
                    help='inspect dependencies and live GPU candidates without rendering or creating output')
     return p
@@ -156,7 +160,8 @@ def build_parser():
 # Job keys mirror public CLI options with underscores. Application policy and
 # invocation controls (--config, --job-config, --dry-run, --help) remain CLI-only.
 JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise', 'denoise_device',
-               'gpu_worker_limits', 'gpu_worker_counts', 'profile', 'profile_key', 'profile_store'}
+               'gpu_worker_limits', 'gpu_worker_counts', 'profile', 'profile_key', 'profile_store',
+               'dataset', 'dataset_dir'}
 JOB_INTEGERS = {'width', 'height', 'samples', 'threads_per_worker', 'min_host_available_ram_mib'}
 JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent', 'worker_admission_power_threshold_percent',
                'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds',
@@ -208,7 +213,7 @@ def job_arguments(path, parser):
             continue
         if key in JOB_STRINGS:
             value = checked_string(key, value)
-            if key in ('scene', 'output_dir', 'profile_store') or (key == 'blender' and '/' in value):
+            if key in ('scene', 'output_dir', 'profile_store', 'dataset_dir') or (key == 'blender' and '/' in value):
                 value = job_path(value)
         elif key in JOB_INTEGERS:
             if type(value) is not int:
@@ -347,7 +352,7 @@ def resolve(a):
                      'hip_runtime_library_dir', 'power_admission_threshold_percent', 'power_admission_window_seconds',
                      'power_admission_settle_seconds', 'power_admission_utilization_percent',
                      'power_admission_min_utilization_rise_points', 'profile_drift_percent',
-                     'profile_storage_floor_gib'}, 'arp')
+                     'profile_storage_floor_gib', 'profile_reconverge_every', 'dataset_scene_scan'}, 'arp')
     a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
@@ -480,6 +485,17 @@ def resolve(a):
     if type(floor) not in (int, float) or not math.isfinite(floor) or floor < 0:
         raise ValueError('arp.profile_storage_floor_gib must be a finite number >= 0')
     a.profile_drift_percent, a.profile_storage_floor_gib = float(drift), float(floor)
+    every = arp.get('profile_reconverge_every', 5)
+    if type(every) is not int or every < 0:
+        raise ValueError('arp.profile_reconverge_every must be an integer >= 0 (0 disables)')
+    a.profile_reconverge_every = every
+    a.dataset = a.dataset if a.dataset is not None else 'on'
+    if a.dataset not in ('on', 'off'):
+        raise ValueError('dataset must be on or off')
+    scan = arp.get('dataset_scene_scan', True)
+    if type(scan) is not bool:
+        raise ValueError('arp.dataset_scene_scan must be true or false')
+    a.dataset_scene_scan = scan
     a.requested_reserve_bytes = a.worker_vram_reserve_bytes
     a.admission = configured_admission(a, policy)
     return a, policy

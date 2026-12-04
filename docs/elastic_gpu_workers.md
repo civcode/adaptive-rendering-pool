@@ -203,6 +203,17 @@ the stored layout once). Policy: `arp.profile_drift_percent` (25),
 `PROFILE_MATCH`, `PROFILE_PREFLIGHT`, `PROFILE_SEEDED`, `PROFILE_WRITTEN`. Concept and
 decisions: [proposals/job_profiles.md](proposals/job_profiles.md).
 
+## Run dataset (experiment)
+
+Every run writes a local JSON record (`--dataset-dir`, default `~/.local/state/arp/dataset`):
+scene features from a read-only background Blender scan (timed, before any worker), the
+one-worker probe before the first round, the converged layout and its states, every round's
+measurements, resource peaks and throughput. Paths are not stored. `python -m arp.run_dataset
+sqlite` rebuilds `dataset.sqlite` from the records for analysis. `--dataset off` disables
+records and scan; policy `arp.dataset_scene_scan: false` keeps records without the scan. Every
+5th run of a job converges from scratch for independent labels (`arp.profile_reconverge_every`,
+0 disables). Concept: [proposals/run_dataset_ml.md](proposals/run_dataset_ml.md).
+
 ## Job JSON
 
 `--job-config job.json` accepts a flat JSON object, for example:
@@ -229,7 +240,7 @@ CLI assets replace the entire job array. A CLI worker constraint replaces the
 entire job constraint group; at most one constraint is allowed in either layer.
 Job keys are public option names in snake_case, except invocation-only `config`,
 `job_config`, `discover_devices`, `dry_run`, `reconverge` and `help` (`profile`,
-`profile_key` and `profile_store` are accepted). `schema_version` is optional integer 1.
+`profile_key`, `profile_store`, `dataset` and `dataset_dir` are accepted). `schema_version` is optional integer 1.
 Unknown, duplicate, nested, null, nonfinite or incorrectly typed values are
 rejected; numeric strings are not numbers. Paths in the job are relative to the
 job file, including Blender paths containing a slash; bare Blender commands use

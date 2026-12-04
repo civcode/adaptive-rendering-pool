@@ -51,6 +51,11 @@ class StrictArpCliTests(unittest.TestCase):
                                  '--reconverge'])
         self.assertEqual((b.profile, b.profile_key, b.profile_store, b.reconverge),
                          ('require', 'shot_010', '/tmp/p', True))
+        self.assertEqual((a.dataset, a.dataset_dir, a.dataset_scene_scan, a.profile_reconverge_every),
+                         ('on', None, True, 5))
+        c, _ = arguments(BASE + ['--dataset', 'off', '--dataset-dir', '/tmp/d'])
+        self.assertEqual((c.dataset, c.dataset_dir), ('off', '/tmp/d'))
+        self.reject(BASE + ['--dataset', 'maybe'])
         self.reject(BASE + ['--profile', 'sometimes'])
         self.reject(BASE + ['--profile-key', ' '], 'profile-key')
 
