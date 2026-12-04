@@ -74,6 +74,7 @@ ARP is also a data-collection experiment: can the converged worker layout of a s
 
 ## Documentation
 
+- [Lessons learned](docs/lessons_learned.md)
 - [Worker admission and configuration](docs/elastic_gpu_workers.md)
 - [GPU discovery, preflight and safety](docs/gpu_rendering.md)
 - [Supported Blender dependencies](docs/arp_assets.md)
