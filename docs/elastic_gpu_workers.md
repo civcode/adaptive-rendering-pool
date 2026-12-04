@@ -65,8 +65,8 @@ normal final drain.
 - VRAM learning is per job and device/backend, using the measured process peaks
   and startup device-free delta (no extra margin: the reserve is the only one); equivalent configured
   calibration groups can share measurements. `--worker-vram-estimate-mib` is an optional
-  lower-bound hint, not a hardcoded estimate or a reservation. Start one worker
-  at a time and validate its first frame and telemetry before further launches.
+  lower-bound hint, not a hardcoded estimate or a reservation. Each GPU starts
+  one worker at a time and validates its first frame and telemetry before its next launch.
   Require the learned peak plus the reserve for spawn and first-frame dispatch,
   and the reserve on later leases. Set `--gpu-vram-reserve-mib` to change the
   reserve (at least 512; fractional MiB allowed, rounded up to whole bytes). Reset stable-headroom dwell on invalid
