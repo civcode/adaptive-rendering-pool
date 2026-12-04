@@ -33,7 +33,7 @@ They are not compatible with historical `arp-1`/`arp-2` identities; no resume is
 | Host available RAM floor | 4096 MiB |
 | Scale-up / scale-down / cooldown | 5 / 3 / 30 seconds |
 | Rolling host CPU launch inhibit | 80%; no CPU-based stop |
-| Per-GPU utilization launch gate | another worker only at ≤ 90% filtered utilization (10 s window); no utilization-based stop |
+| Per-GPU power admission | an extra worker stays only if the GPU's median power rises ≥ 4% (20 s windows, 5 s settle); otherwise it is retired and the GPU capped |
 | Render settings | 1280×720, 2 samples, scene denoising, frame-rate metadata 30 (or explicit `output_fps`) |
 
 `--threads-per-worker N` changes the stable grant. `--max-workers-per-gpu N|uncapped`
@@ -97,22 +97,29 @@ normal final drain.
   `launch_to_first_frame_seconds` (ramp-up), and per-GPU and per-backend frame
   counts, rates and first launch/frame times (seconds since the pool started).
   External end-to-end timing still needs a wrapper timing the `arp` process.
-- GPU utilization (`--worker-admission-gpu-threshold-percent`, policy
-  `arp.gpu_admission_threshold_percent`, default 90, 0 disables; window
-  `arp.gpu_admission_window_seconds`, default 10; not used for exact counts):
-  another worker may start on a GPU that already has workers only while that GPU's
-  filtered utilization is at or below the threshold. The filter is the mean of the
-  vendor's whole-GPU busy readings, both every 0.5 s (amdgpu sysfs
-  `gpu_busy_percent`; NVIDIA through NVML, `libnvidia-ml` from the driver, read-only
-  in-process; if NVML cannot be loaded, `nvidia-smi utilization.gpu` from the
-  device probe every device poll, noted as `NVML_UNAVAILABLE`) over the trailing window, using
-  only readings since that GPU's last worker change (spawn, warm, drain, interrupt,
-  exit), so each step waits a full window. Missing, stale (> 3 device polls, at
-  least 6 s) or invalid readings block extra workers on that GPU (fail closed); the
-  first worker on a GPU is never gated. Other GPUs are unaffected by a change on one
-  GPU. Every reading goes to `gpu-samples.jsonl`; each spawn event carries the
-  observation, and the manifest records settings and blocked episodes under
-  `worker_admission.gpu_admission`. Utilization never stops or retires workers.
+- Power admission (`--worker-admission-power-threshold-percent`, policy
+  `arp.power_admission_threshold_percent`, default 4, 0 disables;
+  `arp.power_admission_window_seconds` 20; `arp.power_admission_settle_seconds` 5;
+  not used for exact counts). Per GPU, independently of the others:
+  - *Before*: median power over the last 20 s with N warm workers, available once the
+    whole window lies at least 5 s after that GPU's last worker change.
+  - A new worker starts; *after*: median power over 20 s from 5 s after its first frame.
+  - Rise = after / before - 1. At least 4%: keep, and the next worker may start at
+    once (the after-window is the next before-window). Less: retire the new worker
+    cooperatively (frames requeued) and add none on that GPU for the rest of the job.
+  - Too few readings, or another worker change on that GPU during a trial: keep the
+    worker, add none further on that GPU. Only relative changes are used, never rated
+    or maximum power; nothing is carried over from earlier jobs. NVIDIA power comes
+    from NVML; without NVML no extra NVIDIA workers are added. Verdicts are
+    `power-step` events and `worker_admission.power_admission` in the manifest.
+- Starts per GPU: each GPU starts one worker at a time and keeps its own stable-headroom
+  dwell; GPUs do not wait for each other (VRAM is per GPU). Host RAM is shared, so a
+  start also needs available RAM ≥ the RAM floor plus the largest worker RSS peak seen
+  this job for the new worker and every worker still starting; until one warmed
+  worker's RSS is known, only one worker starts at a time. Short RAM before a start
+  waits instead of stopping the job (the running RAM floor guard still stops it).
+  Exact (`--gpu-worker-counts`) jobs keep the global one-at-a-time ramp. Manifest:
+  `worker_admission.host_ram`.
 - GPU telemetry: every job samples each GPU every 0.5 s (utilization; power from
   amdgpu hwmon `power1_average` or NVML) into `gpu-samples.jsonl` with the GPU's live
   and warm worker counts (manifest `worker_admission.gpu_samples`). Diagnostics only.

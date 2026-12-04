@@ -53,11 +53,21 @@ class AdmissionTests(unittest.TestCase):
         self.assertIsNone(c.decide(0, free, free, {}, 120).start)
         self.assertIsNone(c.decide(4.99, free, free, {}, 120).start)
         self.assertEqual(c.decide(5, free, free, {}, 120).start, A1)
-        self.assertIsNone(c.decide(6, free, free, {A1: STARTING}, 119).start)
+        # Per GPU: B's headroom has been stable since 0, so it does not wait for A1.
+        self.assertEqual(c.decide(6, free, free, {A1: STARTING}, 119).start, B1)
+        self.assertIsNone(c.decide(7, free, free, {A1: STARTING, B1: STARTING}, 118).start)
         free[A] = 5500
-        self.assertIsNone(c.decide(7, free, free, {A1: WARM}, 119).start)
-        self.assertIsNone(c.decide(11.99, free, free, {A1: WARM}, 119).start)
-        self.assertEqual(c.decide(12, free, free, {A1: WARM}, 119).start, B1)
+        # A's dwell restarts once its starting worker has warmed (it was blocked meanwhile).
+        self.assertIsNone(c.decide(8, free, free, {A1: WARM, B1: STARTING}, 118).start)
+        self.assertIsNone(c.decide(12.99, free, free, {A1: WARM, B1: STARTING}, 118).start)
+        self.assertEqual(c.decide(13, free, free, {A1: WARM, B1: STARTING}, 118).start, '0000:03:00.0#2')
+
+    def test_exact_layout_keeps_the_global_serial_ramp(self):
+        c = WorkerAdmission({A: 1, B: 1}, 3500, 512, {A: 512, B: 512}, required=True)
+        free = {A: 9000, B: 8000}
+        self.assertIsNone(c.decide(0, free, free, {}, 120).start)
+        self.assertEqual(c.decide(5, free, free, {}, 120).start, A1)
+        self.assertIsNone(c.decide(30, free, free, {A1: STARTING}, 119).start)
 
     def test_serial_warmup_and_fresh_headroom(self):
         c = self.controller()

@@ -118,9 +118,10 @@ def build_parser():
     safety = p.add_argument_group('admission and resource guards')
     safety.add_argument('--worker-admission-cpu-threshold-percent', dest='cpu_admission_threshold',
                         type=finite_float, help='inhibit new launches at or above rolling host CPU percent (config default 80); not a CPU cap or stop threshold')
-    safety.add_argument('--worker-admission-gpu-threshold-percent', dest='gpu_admission_threshold', type=finite_float,
-                        help='start another worker on a GPU only while its filtered utilization is at or below this '
-                             'percent (config default 90; 0 disables). The first worker on a GPU is not gated')
+    safety.add_argument('--worker-admission-power-threshold-percent', dest='power_admission_threshold',
+                        type=finite_float,
+                        help='keep an extra worker on a GPU only if that GPU\'s median power rises by at least this '
+                             'percent (config default 4; 0 disables). The first worker on a GPU is not gated')
     safety.add_argument('--worker-step-seconds', dest='worker_step_seconds', type=finite_float,
                         help='experiments: add another worker on a GPU only this many seconds after its last '
                              'worker change (usually the previous worker\'s first frame); all guards still apply')
@@ -148,7 +149,7 @@ def build_parser():
 JOB_STRINGS = {'scene', 'output_dir', 'frames', 'blender', 'denoise', 'denoise_device',
                'gpu_worker_limits', 'gpu_worker_counts'}
 JOB_INTEGERS = {'width', 'height', 'samples', 'threads_per_worker', 'min_host_available_ram_mib'}
-JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent', 'worker_admission_gpu_threshold_percent',
+JOB_NUMBERS = {'output_fps', 'worker_admission_cpu_threshold_percent', 'worker_admission_power_threshold_percent',
                'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds',
                'gpu_recovery_cooldown_seconds', 'gpu_vram_reserve_mib', 'worker_vram_estimate_mib'}
 LAYOUT_DESTS = ('max_workers_per_gpu', 'gpu_worker_limits', 'gpu_worker_counts')
@@ -334,7 +335,8 @@ def resolve(a):
     check_keys(arp, {'threads_per_worker', 'max_workers_per_gpu', 'cpu_admission_threshold_percent', 'note',
                      'worker_scale_up_delay_seconds', 'worker_scale_down_delay_seconds', 'gpu_recovery_cooldown_seconds',
                      'gpu_vram_reserve_bytes', 'worker_vram_estimate_bytes', 'min_host_available_ram_mib',
-                     'hip_runtime_library_dir', 'gpu_admission_threshold_percent', 'gpu_admission_window_seconds'}, 'arp')
+                     'hip_runtime_library_dir', 'power_admission_threshold_percent', 'power_admission_window_seconds',
+                     'power_admission_settle_seconds'}, 'arp')
     a.hip_runtime_library_dir = hip_runtime_library_dir(arp.get('hip_runtime_library_dir'))
     seen = set()
     for raw in policy['devices']:
@@ -388,7 +390,7 @@ def resolve(a):
                     estimate_bytes=arp.get('worker_vram_estimate_bytes', 0),
                     threads_per_worker=arp.get('threads_per_worker', 6),
                     cpu_admission_threshold=arp.get('cpu_admission_threshold_percent', 80),
-                    gpu_admission_threshold=arp.get('gpu_admission_threshold_percent', 90),
+                    power_admission_threshold=arp.get('power_admission_threshold_percent', 4),
                     worker_scale_up_seconds=arp.get('worker_scale_up_delay_seconds', 5.),
                     worker_scale_down_seconds=arp.get('worker_scale_down_delay_seconds', 3.),
                     worker_cooldown_seconds=arp.get('gpu_recovery_cooldown_seconds', 30.))
@@ -419,14 +421,18 @@ def resolve(a):
         raise ValueError('denoise must be scene, on or off')
     if any(v not in ('scene', 'gpu', 'cpu') for v in (a.denoise_device, defaults['denoise_device'])):
         raise ValueError('denoise-device must be scene, gpu or cpu')
-    window = arp.get('gpu_admission_window_seconds', 10)
-    for value in (a.gpu_admission_threshold, defaults['gpu_admission_threshold']):
+    window = arp.get('power_admission_window_seconds', 20)
+    settle = arp.get('power_admission_settle_seconds', 5)
+    for value in (a.power_admission_threshold, defaults['power_admission_threshold']):
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
-            raise ValueError('GPU admission threshold must be within 0..100 percent (0 disables)')
-    if type(window) not in (int, float) or not math.isfinite(window) or not 2 <= window <= 120:
-        raise ValueError('arp.gpu_admission_window_seconds must be within 2..120')
-    a.gpu_admission = (dict(threshold=float(a.gpu_admission_threshold), window=float(window))
-                       if a.gpu_admission_threshold > 0 else None)
+            raise ValueError('power admission threshold must be within 0..100 percent (0 disables)')
+    if type(window) not in (int, float) or not math.isfinite(window) or not 5 <= window <= 120:
+        raise ValueError('arp.power_admission_window_seconds must be within 5..120')
+    if type(settle) not in (int, float) or not math.isfinite(settle) or not 0 <= settle <= 60:
+        raise ValueError('arp.power_admission_settle_seconds must be within 0..60')
+    a.power_admission = (dict(threshold=a.power_admission_threshold / 100, window=float(window),
+                              settle=float(settle))
+                         if a.power_admission_threshold > 0 else None)
     for key, low, high, inclusive in (
             ('cpu_admission_threshold', 0, 100, False),
             ('poll', 0, 1, False), ('device_poll', 0, 2, False),

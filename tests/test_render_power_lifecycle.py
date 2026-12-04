@@ -1,8 +1,8 @@
-"""GPU utilization admission through the real supervisor loop with simulated GPUs.
+"""Power admission and per-GPU parallel starts through the real supervisor loop.
 
-Each simulated worker needs `frame_seconds` per frame. The simulated amdgpu
-utilization of a GPU is min(100, live workers x per-worker share), so a GPU whose
-share is 100% is saturated by one worker. No hardware.
+Each simulated worker needs `frame_seconds` per frame. A GPU's simulated power is a
+function of its warm workers, so a GPU whose power stops rising is saturated.
+No hardware.
 """
 import json
 from pathlib import Path
@@ -96,23 +96,25 @@ def options(**over):
                         threads_per_worker=6, batch_frames=4, target_batch_seconds=.4, stop_grace=1.,
                         poll=.001, width=8, height=8, worker_scale_up_seconds=0.,
                         worker_scale_down_seconds=3., worker_cooldown_seconds=0.,
-                        gpu_admission=dict(threshold=90., window=1.5))
+                        power_admission=dict(threshold=.04, window=1.5, settle=.3, min_samples=3))
     for k, v in over.items():
         setattr(o, k, v)
     return o
 
 
-class GpuGateLifecycleTests(unittest.TestCase):
+class PowerLifecycleTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.spawned = []
 
-    def live(self, bdf):
-        return sum(w.device.bdf == bdf and w.process.returncode is None for w in self.spawned)
+    def warm(self, bdf):
+        return sum(w.device.bdf == bdf and w.process.returncode is None and w.completed > 0
+                   for w in self.spawned)
 
-    def run_pool(self, o, share, frame_seconds=.05, n=500, process_poll=.02):
+    def run_pool(self, o, power, frame_seconds=.05, n=1500, process_poll=.02, memory=65536,
+                 rss=lambda process: None):
         session = self.root/'session'
         session.mkdir()
         gpus = {b: TimedGpu(1000.) for b in LAYOUT}
@@ -133,76 +135,79 @@ class GpuGateLifecycleTests(unittest.TestCase):
             return {b: {w.process.pid: 1 << 30 for w in self.spawned
                         if w.device.bdf == b and w.process.returncode is None} for b in LAYOUT}
 
-        admission = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes, dict.fromkeys(LAYOUT, 512 << 20),
-                                    up=0., down=3., cooldown=0.)
+        admission = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes,
+                                    dict.fromkeys(LAYOUT, 512 << 20), up=0., down=3., cooldown=0.)
         ledger = Ledger(range(1, n + 1))
-        with patch('arp.render_pool_host.amd_busy_percent',
-                   side_effect=lambda bdf: min(100., self.live(bdf) * share[bdf])), \
-             patch('arp.render_pool_host.amd_power_watts',
-                   side_effect=lambda bdf: 20. + 50. * self.live(bdf)):
+        with patch('arp.render_pool_host.amd_busy_percent', side_effect=lambda bdf: 50.), \
+             patch('arp.render_pool_host.amd_power_watts', side_effect=lambda bdf: power[bdf](self.warm(bdf))):
             summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
                                lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
-                               sampler=Sampler(), safety=Safety(), memory=lambda: 65536,
+                               sampler=Sampler(), safety=Safety(), memory=lambda: memory,
                                vram_probe=lambda b: 30 << 30, process_probe=process_probe,
-                               process_poll=process_poll, admission=admission)
+                               process_poll=process_poll, admission=admission, rss_probe=rss)
         self.assertIsNone(summary['stop'])
         self.assertEqual(len(ledger.done), n)
         self.assertFalse(summary['failures'])
         return summary['worker_admission']
 
-    def test_saturated_gpu_stays_at_one_worker_and_unsaturated_gpu_grows_until_saturated(self):
-        # A: one worker already shows 100%. B: 40% per worker, so 1 -> 40%, 2 -> 80%
-        # (still <= 90%, another worker may start), 3 -> 100% (no further worker).
-        admission = self.run_pool(options(), {A: 100., B: 40.})
-        self.assertEqual(admission['peak_workers'][A], 1)
-        self.assertEqual(admission['peak_workers'][B], 3)
-        gate = admission['gpu_admission']
+    def test_saturated_gpu_retires_its_second_and_scaling_gpu_stops_after_three(self):
+        # A: power is flat once one worker renders. B: +40 W per worker up to three.
+        power = {A: lambda warm: 100. if warm else 20.,
+                 B: lambda warm: 60. + 40. * min(warm, 3)}
+        admission = self.run_pool(options(), power, n=1300)
+        gate = admission['power_admission']
         self.assertTrue(gate['enabled'])
-        self.assertGreaterEqual(gate['blocked_episodes'].get(A, 0), 1)
-        spawns = [e for e in admission['events'] if e['action'] == 'spawn']
-        for e in spawns[2:]:          # every extra worker was admitted by a settled, fresh reading
-            self.assertTrue(e['gpu_gate']['allowed'], e)
-            self.assertLessEqual(e['gpu_gate']['average_percent'], 90.)
+        self.assertEqual(gate['caps'], {A: 1, B: 3})
+        verdicts = {(v['bdf'], v['workers_before']): v for v in gate['verdicts']}
+        self.assertEqual(verdicts[A, 1]['action'], 'retire')
+        self.assertEqual(verdicts[B, 1]['action'], 'keep')
+        self.assertEqual(verdicts[B, 2]['action'], 'keep')
+        self.assertEqual(verdicts[B, 3]['action'], 'retire')
+        self.assertAlmostEqual(verdicts[B, 1]['rise'], 140 / 100 - 1)
+        self.assertEqual(admission['peak_workers'], {A: 2, B: 4})
+        retired = [e for e in admission['events'] if e['action'] == 'exit' and e['reason'] == 'resource release']
+        self.assertEqual(len(retired), 2)
 
-    def test_gate_is_rechecked_after_decision_before_spawn(self):
-        # Simulate a decision made on an earlier permissive sample while the
-        # launch-time observation has since become saturated or unavailable.
-        from arp.render_gpu_gate import GpuUtilizationGate
-        original = GpuUtilizationGate.observation
-
-        def blocked(gate, bdf, now):
-            return {**original(gate, bdf, now), 'allowed': False}
-
-        with patch.object(GpuUtilizationGate, 'allows', return_value=True), \
-             patch.object(GpuUtilizationGate, 'observation', blocked):
-            admission = self.run_pool(options(), {A: 40., B: 40.}, n=150)
-        self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
-
-    def test_disabled_gate_adds_workers_on_a_saturated_gpu(self):
-        admission = self.run_pool(options(gpu_admission=None), {A: 100., B: 40.}, n=150)
-        self.assertEqual(admission['gpu_admission'], dict(enabled=False))
+    def test_disabled_rule_adds_workers_on_a_saturated_gpu(self):
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        admission = self.run_pool(options(power_admission=None), power, n=300)
+        self.assertEqual(admission['power_admission'], dict(enabled=False))
         self.assertGreaterEqual(admission['peak_workers'][A], 2)
 
-    def test_missing_utilization_blocks_extra_workers_only(self):
-        admission = self.run_pool(options(), {A: float('nan'), B: float('nan')}, n=150)
+    def test_missing_power_readings_block_extra_workers_only(self):
+        power = {b: (lambda warm: None) for b in LAYOUT}
+        admission = self.run_pool(options(), power, n=300)
         self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
 
-    def test_step_schedule_adds_a_worker_per_interval_up_to_the_ceiling_and_logs_power(self):
-        import json
-        o = options(gpu_admission=None, worker_step_seconds=.4, gpu_worker_layout={A: 3, B: 3})
-        admission = self.run_pool(o, {A: 100., B: 100.}, n=500)
-        self.assertEqual(admission['peak_workers'], {A: 3, B: 3})
-        self.assertEqual(admission['step_schedule'], dict(enabled=True, seconds=.4))
+    def starts_overlap(self, admission):
+        """Whether a worker was spawned while a worker on another GPU was still starting."""
         events = admission['events']
-        for bdf in (A, B):
-            warms = [e['seconds'] for e in events if e['action'] == 'warm' and e['bdf'] == bdf]
-            spawns = [e['seconds'] for e in events if e['action'] == 'spawn' and e['bdf'] == bdf]
-            for previous_warm, spawn in zip(warms, spawns[1:]):
-                self.assertGreaterEqual(spawn - previous_warm, .4 - 1e-6)
-        rows = [json.loads(line) for line in Path(admission['gpu_samples']['path']).read_text().splitlines()]
-        self.assertTrue(rows)
-        self.assertTrue(all(r['power_w'] == 20. + 50. * r['workers'] for r in rows))
-        self.assertEqual(max(r['warm_workers'] for r in rows if r['bdf'] == A), 3)
+        starting = {}
+        for e in events:
+            if e['action'] == 'spawn':
+                if any(b != e['bdf'] for b in starting.values()):
+                    return True
+                starting[e['worker']] = e['bdf']
+            elif e['action'] in ('warm', 'exit'):
+                starting.pop(e['worker'], None)
+        return False
+
+    def test_first_workers_start_one_at_a_time_until_host_ram_per_worker_is_known(self):
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        admission = self.run_pool(options(power_admission=None, gpu_worker_layout={A: 3, B: 3}), power,
+                                  n=300, frame_seconds=.1, rss=lambda process: 1 << 30)
+        events = [e for e in admission['events'] if e['action'] in ('spawn', 'warm')]
+        self.assertEqual([(e['action'], e['bdf']) for e in events[:2]], [('spawn', A), ('warm', A)])
+        self.assertTrue(self.starts_overlap(admission))       # later starts on different GPUs overlap
+        self.assertEqual(admission['host_ram']['worker_peak_rss_bytes'], 1 << 30)
+
+    def test_tight_host_ram_keeps_starts_serial_without_stopping(self):
+        power = {b: (lambda warm: 100.) for b in LAYOUT}
+        admission = self.run_pool(options(power_admission=None, gpu_worker_layout={A: 3, B: 3}), power,
+                                  n=300, frame_seconds=.1, rss=lambda process: 1 << 30,
+                                  memory=4096 + 1536)  # room for one worker at peak, not two
+        self.assertFalse(self.starts_overlap(admission))
+        self.assertEqual(admission['peak_workers'], {A: 3, B: 3})
 
 
 if __name__ == '__main__':
