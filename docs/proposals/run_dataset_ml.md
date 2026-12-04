@@ -1,6 +1,8 @@
 # Proposal: run dataset and a learned layout predictor (experiment)
 
-Status: concept, not implemented. Human User request 2026-12-04. This is a science
+Status: Phase 0 (collection) implemented on `fix/denoise-device` (`arp/run_dataset.py`,
+`arp/scan_scene_features.py`), pending native validation (handoff 0025). Human User request
+2026-12-04. See "Implementation notes (Phase 0)" at the end. This is a science
 project, not a product feature: collect data from every ARP run, then find out how
 accurately the converged layout of a never-rendered scene can be predicted. ARP's
 behaviour does not depend on any prediction until the results justify it.
@@ -163,3 +165,43 @@ so they do not bias the evaluation on real jobs.
    rounds, scaling points) from those files whenever needed. The SQLite file is derived and
    can be deleted at any time; ARP never writes to it, so its table layout can change
    without touching ARP.
+
+## Implementation notes (Phase 0)
+
+- **ARP's scene scope limits the features.** ARP accepts only static-asset scenes: the
+  dependency scan rejects modifiers, geometry nodes, particles, volumes and other cache
+  datablocks, drivers, compositor nodes and sequencer strips. Hair, volumes, simulations
+  and modifier-level geometry therefore cannot occur yet. Render-level geometry equals
+  the mesh data (no evaluation needed). Collection instances, curves and text objects,
+  keyframed transforms and shape keys remain. The scan still records the evaluated
+  instance and triangle counts and the per-frame evaluation time, for when the scope widens.
+- **Output passes:** ARP workers write PNG (combined) only. View-layer passes are recorded
+  as a render-cost feature, not as a save-time feature.
+- **Scan:** `arp/scan_scene_features.py` runs in background Blender after the
+  identity and before the profile preflight, inside the pool lock.
+  - Timeout 300 s, then SIGINT, then SIGTERM, to its own child only.
+  - Duration and peak RSS (from the child's own rusage) are recorded.
+  - Feature groups: files, images (reading an image's size loads it, so the decoded size
+    is real), geometry, shading, lights, render, animation, frame evaluation (3 frames),
+    evaluated.
+  - Each group fails independently.
+- **Probe:** captured at the first round that opens with one worker per GPU. It holds
+  the before-window per GPU (fps, power, utilization with errors), steady CPU per
+  worker, peak RSS and VRAM. Seeded runs have none.
+- **Record** `arp-run-1`, one JSON per run, complete or not, in `--dataset-dir`
+  (default `~/.local/state/arp/dataset`). It holds:
+  - settings and admission parameters;
+  - context (CPU model, cores, RAM, kernel, driver strings, GPUs with total VRAM where sysfs gives it);
+  - scene scan, profile use, probe;
+  - labels: tail layout, states, ceilings, steady fps;
+  - scaling points (every round verdict with all signals), rounds, first-frame times,
+    resources, throughput, guard interventions.
+
+  Paths are not stored; the job key is hashed.
+- **SQLite:** `python -m arp.run_dataset sqlite [--dataset-dir D] [--out F]` rebuilds tables
+  `runs` (one wide row per run; scene features as `f__group__name`), `gpus`, `scaling`,
+  `workers`.
+- **Every 5th run:** `arp.profile_reconverge_every` (5). Profile records carry `seeded`. When
+  the newest matching records include `every - 1` consecutive seeded runs, the run converges
+  from scratch (`job_profile.reconverge_reason`).
+- **Switches:** `--dataset off` (no record, no scan); `arp.dataset_scene_scan: false` (record without scan).

@@ -140,6 +140,18 @@ class ProfileStore:
         return path
 
 
+def seeded_streak(store, key, match, notes=None):
+    """How many of the newest matching records were seeded runs (stops at the first unseeded)."""
+    streak = 0
+    for _, record in store.records(key, notes):
+        if record.get('match_key', {}).get('glob') != match['glob']:
+            continue
+        if not record.get('seeded'):
+            break
+        streak += 1
+    return streak
+
+
 def usable_devices(record, match):
     """GPUs whose recorded descriptor matches today's."""
     old = record.get('match_key', {}).get('devices', {})

@@ -183,6 +183,10 @@ class PowerLifecycleTests(unittest.TestCase):
         rounds = admission['round_admission']['rounds']
         self.assertEqual(sorted(rounds[0]['candidates']), [A, B])
         self.assertEqual(sorted(rounds[1]['candidates']), [A, B])
+        # Run dataset probe: one warm worker per GPU, measured before the first round.
+        probe = admission['probe']
+        self.assertEqual(sorted(probe['before']), [A, B])
+        self.assertTrue(all(probe['before'][b]['fps'] for b in LAYOUT))
 
     def test_disabled_rule_adds_workers_on_a_saturated_gpu(self):
         power = {b: (lambda warm: 100.) for b in LAYOUT}

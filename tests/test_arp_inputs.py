@@ -25,7 +25,8 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.texture.write_bytes(b'original texture')
         self.output = self.root/'render'
         self.argv = ['--scene', str(self.scene), '--output-dir', str(self.output), '--frames', '1',
-                     '--blender', sys.executable, '--config', str(POLICY_PATH)]
+                     '--blender', sys.executable, '--config', str(POLICY_PATH),
+                     '--profile-store', str(self.root/'profiles'), '--dataset-dir', str(self.root/'dataset')]
         self.inventory = dict(scene=str(self.scene), paths=[str(self.texture)], libraries=[],
                               build_hash='probe', blender='4.5.17 LTS')
 
@@ -108,3 +109,7 @@ class AssetDiscoveryTests(unittest.TestCase):
         self.assertEqual(manifest['schema'], 'arp-3')
         self.assertEqual(manifest['stop'], 'render input changed')
         self.assertTrue((self.output/'INVALIDATED.json').is_file())
+        # Run dataset: an incomplete run is still recorded; the scan failed (no Blender), non-fatally.
+        self.assertEqual(manifest['run_dataset']['scan_status'], 'error')
+        record, = (self.root/'dataset').glob('*.json')
+        self.assertFalse(json.loads(record.read_text())['complete'])

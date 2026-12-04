@@ -650,6 +650,19 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 return max(means), is_steady
         return None, False
 
+    def steady_cpu_by_worker():
+        """Mean steady CPU cores per warm worker slot (run dataset probe)."""
+        warm = {k: w.warm_at for k, w in workers.items() if w.completed > 0 and w.warm_at is not None}
+        totals = {}
+        for reading in window:
+            t, span = reading.get('_t'), reading.get('seconds')
+            if not isinstance(t, (int, float)) or not isinstance(span, (int, float)):
+                continue
+            for k, cores in (reading.get('demand') or {}).items():
+                if k in warm and t - span >= warm[k] and isinstance(cores, (int, float)):
+                    totals.setdefault(k, []).append(cores)
+        return {k: sum(v) / len(v) for k, v in totals.items() if v}
+
     def projected_cpu(gate, new_workers):
         """Host CPU percent if `new_workers` more workers (plus those still starting) run."""
         nonlocal last_worker_cpu
@@ -741,6 +754,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     pressure_gpus = set()          # GPUs where a resource guard retired or interrupted a worker
     last_membership_change = None
     profile_tail = None
+    dataset_probe = None           # one warm worker per GPU before the first round (run dataset)
     rss_probe = rss_probe or process_rss_bytes
     worker_rss_peak = {}           # worker name -> peak RSS bytes this job
     ram_peak_bytes = 0             # largest peak RSS of any warmed worker this job
@@ -1067,6 +1081,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 verdicts = power_gate.update(time.monotonic(), candidates, counts)
                 if power_gate.round_open and not was_open:
                     r = power_gate.round
+                    if dataset_probe is None and r['counts'] and all(n == 1 for n in r['counts'].values() if n):
+                        dataset_probe = dict(seconds=time.monotonic()-started, window=r['before_window'],
+                                     before={b: dict(m) for b, m in r['before'].items()},
+                                     worker_cpu_cores=steady_cpu_by_worker(),
+                                     worker_peak_rss_bytes=dict(worker_rss_peak),
+                                     worker_vram_peak_bytes=dict(admission.observed_peaks))
                     event('round-open', None, candidates=r['candidates'], workers=r['counts'],
                           before_window=r['before_window'],
                           before={b: {k: m[k] for k in ('fps', 'power', 'util')} for b, m in r['before'].items()})
@@ -1584,7 +1604,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                            round_deferrals=cpu_round_deferrals,
                            last_worker_cpu_cores=last_worker_cpu,
                            steady_worker_cpu_cores=last_steady_cpu),
-                    seed=seed, profile_tail=profile_tail, pressure_gpus=sorted(pressure_gpus),
+                    seed=seed, profile_tail=profile_tail, pressure_gpus=sorted(pressure_gpus), probe=dataset_probe,
                     telemetry=str(admission_path) if admission_path.exists() else None,
                     metrics=str(metrics_path) if metrics_path.exists() else None,
                     cpu_samples=str(cpu_samples_path) if cpu_samples_path.exists() else None,
@@ -1658,6 +1678,16 @@ def prepare_profile(opts, policy, scene, out, effective, discovery, identity_id,
                  notes=notes, plan=None, preflight=None)
     if mode == 'require' and record is None:
         raise ValueError('no usable job profile for ' + key + ' (--profile require)')
+    if state['reconverge']:
+        state['reconverge_reason'] = 'requested'
+    elif record is not None and not admission.required:
+        # Every Nth run of a job converges from scratch, so the run dataset gets
+        # independent labels (and the profile follows slow changes).
+        every = getattr(opts, 'profile_reconverge_every', 0) or 0
+        streak = jp.seeded_streak(store, key, match, notes)
+        state['seeded_streak'] = streak
+        if every and streak >= every - 1:
+            state['reconverge'], state['reconverge_reason'] = True, 'every %d runs' % every
     if record is None or admission.required or state['reconverge']:
         state['record_data'] = None
         return state, admission
@@ -1711,6 +1741,7 @@ def write_profile(opts, state, summary, ledger, session, out, identity_id, compl
                              str(out/'manifest.json'))
     if state.get('profile_identity_id') is not None:
         record['profile_identity_id'] = state['profile_identity_id']
+    record['seeded'] = bool(state.get('seed'))
     path = jp.ProfileStore(state['store']).write(record)
     state['written'] = str(path)
     state['written_layout'], state['written_states'] = record['layout'], record['converged']
@@ -1840,9 +1871,18 @@ def main(argv=None):
             # After the identity (which records the requested layout): a job profile may
             # seed the run with an earlier layout and set per-GPU ceilings.
             from arp.job_profiles import profile_identity
+            profile_identity_id = profile_identity(identity)
+            # Run dataset (experiment): read-only scene feature scan before any worker
+            # and before the profile preflight, so neither disturbs the other.
+            dataset_on = getattr(opts, 'dataset', 'off') == 'on'
+            if dataset_on and getattr(opts, 'dataset_scene_scan', False):
+                from arp.run_dataset import run_feature_scan
+                scan_result = run_feature_scan(opts.blender, scene, BLENDER_READ_ONLY)
+            else:
+                scan_result = dict(status='disabled')
             profile_state, admission = prepare_profile(opts, policy, scene, out, effective, discovery,
                                                        identity['id'], frames, admission,
-                                                       profile_identity_id=profile_identity(identity))
+                                                       profile_identity_id=profile_identity_id)
             require_fresh_output()
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc
@@ -1866,6 +1906,10 @@ def main(argv=None):
             note('ASSET_INSPECTION_SECONDS', round(asset_seconds, 6))
             for item in profile_state.get('notes', ()):
                 note(*item)
+            if dataset_on:
+                note('SCENE_FEATURE_SCAN', dict(status=scan_result.get('status'), seconds=scan_result.get('seconds'),
+                                                peak_rss_bytes=scan_result.get('peak_rss_bytes'),
+                                                error=scan_result.get('error')))
             if profile_state['mode'] != 'off':
                 note('PROFILE_MATCH', dict(job_key=profile_state['job_key'], lookup=profile_state['lookup'],
                                            record=profile_state['record'], rejected=profile_state['rejected']))
@@ -1914,10 +1958,35 @@ def main(argv=None):
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 profile_state['write_error'] = str(exc)
                 note('PROFILE_WRITE_FAILED', str(exc))
+            run_dataset = None
+            if dataset_on:
+                try:
+                    from arp import job_profiles as jp, run_dataset as rd
+                    adm = summary.get('worker_admission') or {}
+                    tail = adm.get('profile_tail') or {}
+                    requested = profile_state.get('ceilings') or dict(admission.layout)
+                    labels = dict(layout=tail.get('layout'), fps=tail.get('fps'), window=tail.get('window'),
+                                  ceilings=dict(admission.layout), requested_ceilings=requested,
+                                  states=jp.converged_states(adm, profile_state.get('plan'), requested,
+                                                             admission.required))
+                    record = rd.build_record(
+                        identity_id=identity['id'], profile_identity_id=profile_identity_id,
+                        job_key=profile_state.get('job_key') or jp.job_key(scene, getattr(opts, 'profile_key', None)),
+                        effective=effective, discovery=discovery,
+                        context=rd.host_context(policy, admission.layout), scan_result=scan_result,
+                        summary=summary, complete=complete, profile_state=profile_state, labels=labels,
+                        wall_seconds=time.monotonic() - main_started)
+                    path = rd.write_record(record, getattr(opts, 'dataset_dir', None))
+                    run_dataset = dict(path=str(path), scan_status=scan_result.get('status'),
+                                       scan_seconds=scan_result.get('seconds'))
+                    note('DATASET_WRITTEN', run_dataset)
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    run_dataset = dict(error=str(exc))
+                    note('DATASET_WRITE_FAILED', str(exc))
             job_profile = {k: v for k, v in profile_state.items() if k != 'record_data'}
             manifest = dict(schema='arp-3', identity=identity, frames=[ledger.done[k] for k in sorted(ledger.done)],
                             frames_expected=len(frames), complete=complete, asset_inspection_seconds=asset_seconds,
-                            job_profile=job_profile, **summary)
+                            job_profile=job_profile, run_dataset=run_dataset, **summary)
             atomic_json(session/'manifest.json', manifest)
             atomic_json(out/'manifest.json', manifest)
             note('COMPLETE' if complete else 'INCOMPLETE', summary)
