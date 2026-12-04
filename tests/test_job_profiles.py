@@ -205,6 +205,25 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(states, {A: 'limited', B: 'rule'})
 
 
+class ShortRunTests(unittest.TestCase):
+    def test_short_run_keeps_the_seeded_layout_unless_a_guard_intervened(self):
+        old = record(layout={A: 5, B: 5}, converged={A: 'rule', B: 'limited'})
+        p = jp.plan(old, match(), {A: 8, B: 8})
+        s = RecordTests.summary(None, {A: 5, B: 4}, fps={A: None, B: None})
+        s['profile_tail']['window'] = None
+        new = jp.build_record('key:shot', match(), 'id2', s, p, {A: 8, B: 8}, False, old, 25., {}, 'm',
+                              seed={A: 5, B: 5})
+        self.assertEqual(new['layout'], {A: 5, B: 5})
+        self.assertEqual(new['converged'], {A: 'rule', B: 'limited'})
+        self.assertEqual(new['unreached_seed'], [B])
+        self.assertEqual(new['per_gpu'][B]['fps'], 50.)            # carried from the profile used
+        self.assertEqual(new['per_gpu'][A]['fps'], 50.)            # no steady window: last known value
+        s = RecordTests.summary(None, {A: 5, B: 4}, pressure=[B])
+        new = jp.build_record('key:shot', match(), 'id2', s, p, {A: 8, B: 8}, False, old, 25., {}, 'm',
+                              seed={A: 5, B: 5})
+        self.assertEqual(new['layout'][B], 4)                    # a guard retired it: record what held
+
+
 class PrepareTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

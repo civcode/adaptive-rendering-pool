@@ -205,3 +205,21 @@ so they do not bias the evaluation on real jobs.
   the newest matching records include `every - 1` consecutive seeded runs, the run converges
   from scratch (`job_profile.reconverge_reason`).
 - **Switches:** `--dataset off` (no record, no scan); `arp.dataset_scene_scan: false` (record without scan).
+
+## Data-quality fixes after report 0025
+
+- **Unreadable images** (Blender could not decode the synthetic fixture's PPM) count as
+  `images.unreadable` with `images.complete = false`; totals cover readable images only and
+  must be treated as missing when incomplete. Blender's warning lines during the scan
+  are kept in `scene_scan.warnings` (SQLite `runs.scan_warnings`).
+- **Saved vs effective settings:** engine, resolution, samples, denoising and persistent data
+  that ARP's workers override sit under `render.saved` (SQLite `f__render__saved__*`). Use
+  the run's `settings` for the effective values.
+- **Run-relative times:** probe windows, round openings and scaling windows are seconds from
+  pool start (manifest `worker_admission.monotonic_origin`).
+- **Label kinds** per GPU: `exact` (rule or ceiling with a steady window), `lower_bound`,
+  `none` (SQLite `gpus.label_kind`).
+- **Job profiles:** a short seeded run whose last frame was handed out before every seeded
+  worker started keeps the seeded count, and the profile's fps for it. In report 0025, R1's
+  tail of 4 on GPU 07 would otherwise have shrunk the profile. A guard intervention or a
+  round-rule cap still records what actually held (`unreached_seed` lists such GPUs).

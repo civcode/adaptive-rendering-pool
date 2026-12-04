@@ -336,7 +336,7 @@ def drift(record, admission_summary, limit_percent):
 
 
 def build_record(key, match, identity_id, admission_summary, plan_, ceilings, required, record_used,
-                 drift_percent, storage, source_run):
+                 drift_percent, storage, source_run, seed=None):
     tail = admission_summary.get('profile_tail') or {}
     layout = dict(tail.get('layout') or {})
     states = converged_states(admission_summary, plan_, ceilings, required)
@@ -347,11 +347,30 @@ def build_record(key, match, identity_id, admission_summary, plan_, ceilings, re
     peaks = admission_summary.get('final_required_worker_bytes') or {}
     rss = (admission_summary.get('host_ram') or {}).get('worker_peak_rss_bytes') or None
     cores = (admission_summary.get('cpu_admission') or {}).get('steady_worker_cpu_cores')
-    fps = tail.get('fps') or {}
+    fps = dict(tail.get('fps') or {})
+    # A short run can hand out its last frame before every seeded worker started. That
+    # does not disprove the seeded layout: keep it (and the profile's fps for it) unless
+    # a guard intervened or the round rule capped the GPU below it.
+    caps = (admission_summary.get('round_admission') or {}).get('caps') or {}
+    pressure = set(admission_summary.get('pressure_gpus') or ())
+    old_gpu = (record_used or {}).get('per_gpu', {})
+    unreached = []
+    for b, n in list(layout.items()):
+        want = (seed or {}).get(b)
+        if want and n < want and b not in pressure and caps.get(b) != n:
+            layout[b] = want
+            unreached.append(b)
+            prior = (plan_ or {}).get('prior_state', {}).get(b)
+            from_profile = (plan_ or {}).get('source', {}).get(b) == 'converged'
+            drifted = changes.get(b, {}).get('drifted')
+            states[b] = prior if from_profile and prior in CONVERGED and not drifted else 'limited'
+            fps[b] = old_gpu.get(b, {}).get('fps')
+        elif fps.get(b) is None and b in old_gpu and old_gpu[b].get('fps') and record_used.get('layout', {}).get(b) == n:
+            fps[b] = old_gpu[b]['fps']   # no steady window this run: keep the last known value
     return dict(schema=SCHEMA, job_key=key, match_key=match, identity_id=identity_id,
                 created=datetime.now().astimezone().isoformat(timespec='seconds'), source_run=source_run,
                 layout=layout, converged=states, ceilings={b: ceilings.get(b) for b in layout},
                 per_gpu={b: dict(peak_vram_per_worker_bytes=peaks.get(b) or None, fps=fps.get(b))
                          for b in layout},
                 per_worker=dict(peak_rss_bytes=rss, cpu_cores=cores),
-                storage=storage, steady_window=tail.get('window'), drift=changes)
+                storage=storage, steady_window=tail.get('window'), drift=changes, unreached_seed=unreached)
