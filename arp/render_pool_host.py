@@ -1605,6 +1605,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                            last_worker_cpu_cores=last_worker_cpu,
                            steady_worker_cpu_cores=last_steady_cpu),
                     seed=seed, profile_tail=profile_tail, pressure_gpus=sorted(pressure_gpus), probe=dataset_probe,
+                    monotonic_origin=started,
                     telemetry=str(admission_path) if admission_path.exists() else None,
                     metrics=str(metrics_path) if metrics_path.exists() else None,
                     cpu_samples=str(cpu_samples_path) if cpu_samples_path.exists() else None,
@@ -1738,7 +1739,7 @@ def write_profile(opts, state, summary, ledger, session, out, identity_id, compl
     record = jp.build_record(state['job_key'], state['match_key'], identity_id, admission_summary,
                              state.get('plan'), state['ceilings'], state['required'],
                              state.get('record_data'), opts.profile_drift_percent, storage,
-                             str(out/'manifest.json'))
+                             str(out/'manifest.json'), seed=state.get('seed'))
     if state.get('profile_identity_id') is not None:
         record['profile_identity_id'] = state['profile_identity_id']
     record['seeded'] = bool(state.get('seed'))

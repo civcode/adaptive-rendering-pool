@@ -52,9 +52,12 @@ def _size(path):
 def images():
     """Decoded image memory (w x h x bits per pixel); reading size loads the image."""
     used = [i for i in bpy.data.images if i.source == 'FILE' and i.users]
-    decoded, largest, pixels, floats = 0, 0, 0, 0
+    decoded, largest, pixels, floats, unreadable = 0, 0, 0, 0, 0
     for image in used:
         w, h = image.size[0], image.size[1]
+        if w <= 0 or h <= 0 or not image.has_data:
+            unreadable += 1        # Blender could not decode it: its memory is unknown, not zero
+            continue
         size = w * h * max(image.depth, 8) // 8
         decoded += size
         largest = max(largest, size)
@@ -66,8 +69,9 @@ def images():
         for node in world.node_tree.nodes:
             if node.bl_idname == 'ShaderNodeTexEnvironment' and node.image:
                 hdri = max(hdri, node.image.size[0] * node.image.size[1] * max(node.image.depth, 8) // 8)
-    return dict(count=len(used), decoded_bytes=decoded, largest_decoded_bytes=largest,
-                pixels=pixels, float_images=floats, hdri_decoded_bytes=hdri)
+    # With unreadable images the totals cover only the readable ones (complete=False).
+    return dict(count=len(used), unreadable=unreadable, complete=not unreadable, decoded_bytes=decoded,
+                largest_decoded_bytes=largest, pixels=pixels, float_images=floats, hdri_decoded_bytes=hdri)
 
 
 def geometry():
@@ -157,19 +161,22 @@ def lights():
 def render():
     scene = bpy.context.scene
     r, c = scene.render, getattr(scene, 'cycles', None)
-    out = dict(engine=r.engine, resolution_x=r.resolution_x, resolution_y=r.resolution_y,
-               resolution_percentage=r.resolution_percentage, motion_blur=bool(r.use_motion_blur),
-               film_transparent=bool(r.film_transparent), persistent_data=bool(r.use_persistent_data),
+    # Values ARP's workers override (engine, resolution, samples, denoising, persistent
+    # data) are the saved scene's, kept apart: the effective ones are in the run record.
+    saved = dict(engine=r.engine, resolution_x=r.resolution_x, resolution_y=r.resolution_y,
+                 resolution_percentage=r.resolution_percentage, persistent_data=bool(r.use_persistent_data))
+    out = dict(saved=saved, motion_blur=bool(r.use_motion_blur), film_transparent=bool(r.film_transparent),
                view_layers=sum(1 for v in scene.view_layers if v.use),
                frame_start=scene.frame_start, frame_end=scene.frame_end, frame_step=scene.frame_step,
                cameras=sum(1 for o in scene.objects if o.type == 'CAMERA'),
                markers_with_camera=sum(1 for m in scene.timeline_markers if m.camera))
     if c is not None:
-        for name in ('samples', 'use_adaptive_sampling', 'adaptive_threshold', 'max_bounces', 'diffuse_bounces',
-                     'glossy_bounces', 'transmission_bounces', 'volume_bounces', 'transparent_max_bounces',
-                     'caustics_reflective', 'caustics_refractive', 'use_denoising', 'denoiser'):
+        for name in ('samples', 'use_denoising', 'denoiser', 'use_adaptive_sampling', 'adaptive_threshold',
+                     'max_bounces', 'diffuse_bounces', 'glossy_bounces', 'transmission_bounces', 'volume_bounces',
+                     'transparent_max_bounces', 'caustics_reflective', 'caustics_refractive'):
             value = getattr(c, name, None)
-            out[name] = value if isinstance(value, (bool, int, float, str)) or value is None else str(value)
+            value = value if isinstance(value, (bool, int, float, str)) or value is None else str(value)
+            (saved if name in ('samples', 'use_denoising', 'denoiser') else out)[name] = value
     passes = 0
     for layer in scene.view_layers:
         if not layer.use:

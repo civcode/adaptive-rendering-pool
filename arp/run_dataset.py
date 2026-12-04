@@ -75,6 +75,7 @@ def run_feature_scan(blender, scene, read_only_flags, timeout=SCAN_TIMEOUT, scri
         return result
     if child.returncode:
         result['error'] = 'exit %d: %s' % (child.returncode, ' | '.join(text.splitlines()[-6:]))
+        result['warnings'] = _warnings(text)
         return result
     rows = [line[len(SCAN_PREFIX):] for line in text.splitlines() if line.startswith(SCAN_PREFIX)]
     try:
@@ -84,8 +85,16 @@ def run_feature_scan(blender, scene, read_only_flags, timeout=SCAN_TIMEOUT, scri
     except ValueError as exc:
         result['error'] = 'malformed scan output: %s' % exc
         return result
-    result.update(status='ok', scan=scan)
+    result.update(status='ok', scan=scan, warnings=_warnings(text))
     return result
+
+
+def _warnings(text, limit=20):
+    """Blender's own warnings during the scan (e.g. an image it cannot decode)."""
+    keys = ('warning', 'error', 'unknown file-format', 'cannot', 'failed')
+    rows = [line.strip() for line in text.splitlines()
+            if not line.startswith(SCAN_PREFIX) and any(k in line.lower() for k in keys)]
+    return rows[:limit]
 
 
 # ----- context -------------------------------------------------------------------
@@ -149,11 +158,51 @@ def scaling_points(verdicts):
     return rows
 
 
+def _relative(value, origin):
+    if origin is None or not isinstance(value, (int, float)) or isinstance(value, bool):
+        return value
+    return value - origin
+
+
+def _relative_rounds(rounds, origin):
+    out = []
+    for r in rounds or ():
+        r = dict(r)
+        r['opened'] = _relative(r.get('opened'), origin)
+        out.append(r)
+    return out
+
+
+def _relative_scaling(rows, verdicts, origin):
+    for row, v in zip(rows, verdicts or ()):
+        detail = v.get('detail') or {}
+        for name in ('before_window', 'after_window'):
+            window = detail.get(name)
+            row[name] = [_relative(t, origin) for t in window] if isinstance(window, list) else None
+    return rows
+
+
+def label_kinds(labels):
+    """Per GPU: 'exact' (converged with a steady window), 'lower_bound', or 'none'."""
+    out = {}
+    for b, n in (labels.get('layout') or {}).items():
+        state = (labels.get('states') or {}).get(b)
+        fps = (labels.get('fps') or {}).get(b)
+        out[b] = ('exact' if state in ('rule', 'ceiling') and fps else
+                  'lower_bound' if n else 'none')
+    return out
+
+
 def build_record(*, identity_id, profile_identity_id, job_key, effective, discovery, context, scan_result,
                  summary, complete, profile_state, labels, wall_seconds):
     admission = summary.get('worker_admission') or {}
     gate = admission.get('round_admission') or {}
     events = admission.get('events') or []
+    origin = admission.get('monotonic_origin')   # round and probe times become run-relative
+    probe = dict(admission.get('probe') or {}) or None
+    if probe and isinstance(probe.get('window'), list):
+        probe['window'] = [_relative(t, origin) for t in probe['window']]
+    labels = dict(labels, kinds=label_kinds(labels))
     return dict(
         schema=SCHEMA, run_id=uuid.uuid4().hex,
         created=datetime.now().astimezone().isoformat(timespec='seconds'),
@@ -171,10 +220,10 @@ def build_record(*, identity_id, profile_identity_id, job_key, effective, discov
         profile=dict(lookup=profile_state.get('lookup'), seeded=bool(profile_state.get('seed')),
                      seed=profile_state.get('seed'), reconverge=profile_state.get('reconverge'),
                      reconverge_reason=profile_state.get('reconverge_reason')),
-        probe=admission.get('probe'),
+        probe=probe,
         labels=labels,
-        scaling=scaling_points(gate.get('verdicts')),
-        rounds=gate.get('rounds'),
+        scaling=_relative_scaling(scaling_points(gate.get('verdicts')), gate.get('verdicts'), origin),
+        rounds=_relative_rounds(gate.get('rounds'), origin),
         first_frame_seconds=_first_frame_seconds(events),
         resources=dict(peak_vram_per_worker_bytes=admission.get('final_required_worker_bytes'),
                        peak_rss_bytes=(admission.get('host_ram') or {}).get('worker_peak_rss_bytes'),
@@ -241,7 +290,9 @@ def build_sqlite(folder=None, out=None):
         run_id = r['run_id']
         scan = (r.get('scene_scan') or {})
         features = (scan.get('scan') or {}).get('features') or {}
+        warnings = scan.get('warnings') or []
         flat = dict(run_id=run_id, file=path.name, created=r.get('created'), complete=r.get('complete'),
+                    scan_warnings=len(warnings),
                     job_key_hash=r.get('job_key_hash'), profile_identity_id=r.get('profile_identity_id'),
                     frames=r.get('frames'), scan_status=scan.get('status'), scan_seconds=scan.get('seconds'),
                     scan_peak_rss_bytes=scan.get('peak_rss_bytes'))
@@ -264,6 +315,7 @@ def build_sqlite(folder=None, out=None):
                              vram_total_bytes=gpu.get('vram_total_bytes'),
                              final_workers=(labels.get('layout') or {}).get(bdf),
                              state=(labels.get('states') or {}).get(bdf),
+                             label_kind=(labels.get('kinds') or {}).get(bdf),
                              ceiling=(labels.get('ceilings') or {}).get(bdf),
                              seed=((r.get('profile') or {}).get('seed') or {}).get(bdf),
                              steady_fps=(labels.get('fps') or {}).get(bdf),

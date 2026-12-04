@@ -40,6 +40,12 @@ class ScanRunnerTests(unittest.TestCase):
         self.assertGreater(result['peak_rss_bytes'], 0)
         self.assertIsNotNone(result['seconds'])
 
+    def test_blender_warnings_are_kept(self):
+        line = rd.SCAN_PREFIX + json.dumps(SCAN)
+        blender = fake_blender(self.root, "echo 'Error: Cannot read image, unknown file-format'\necho '%s'" % line)
+        result = rd.run_feature_scan(blender, 's.blend', [])
+        self.assertEqual(result['warnings'], ['Error: Cannot read image, unknown file-format'])
+
     def test_failure_and_malformed_output_are_reported_not_raised(self):
         result = rd.run_feature_scan(fake_blender(self.root, 'echo boom; exit 3'), 's.blend', [])
         self.assertEqual(result['status'], 'error')
@@ -100,6 +106,23 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(r['first_frame_seconds'], {'w0': dict(bdf=A, seconds=1.5)})
         self.assertEqual(r['frames'], 100)
         self.assertNotIn('/x/shot', json.dumps(r))      # the job key is hashed
+
+    def test_times_are_run_relative_and_label_kinds_set(self):
+        s = summary()
+        adm = s['worker_admission']
+        adm['monotonic_origin'] = 1000.
+        adm['probe']['window'] = [1010., 1030.]
+        adm['round_admission']['rounds'] = [dict(opened=1030.)]
+        adm['round_admission']['verdicts'][0]['detail'].update(before_window=[1010., 1030.],
+                                                               after_window=[1040., 1060.])
+        labels = dict(layout={A: 2, B: 1}, fps={A: 38., B: None}, states={A: 'limited', B: 'rule'})
+        r = rd.build_record(identity_id='i', profile_identity_id='p', job_key='k', effective={}, discovery={},
+                            context={}, scan_result={}, summary=s, complete=True, profile_state={}, labels=labels,
+                            wall_seconds=1.)
+        self.assertEqual(r['probe']['window'], [10., 30.])
+        self.assertEqual(r['rounds'][0]['opened'], 30.)
+        self.assertEqual(r['scaling'][0]['after_window'], [40., 60.])
+        self.assertEqual(r['labels']['kinds'], {A: 'lower_bound', B: 'lower_bound'})   # B: no steady fps
 
     def test_sqlite_is_rebuilt_from_records(self):
         folder = self.root/'dataset'
