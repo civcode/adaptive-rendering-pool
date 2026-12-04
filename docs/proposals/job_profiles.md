@@ -244,7 +244,7 @@ CPU, RAM or VRAM pressure on the workstation stays off limits.
 
 1. **Job key default**: derived from file name with version suffix stripped (as above),
    or always require an explicit `--profile-key` for related matches?
-2. **Lower-bound probing**: should a seeded run on a lower-bound GPU continue rounds
-   up to the policy ceiling (proposed), or try just one extra round?
+2. ~~Lower-bound probing~~ — decided 2026-12-04: a seeded run on a lower-bound GPU
+   continues rounds up to the policy ceiling (8).
 3. **Store location**: per user (`~/.local/state/arp`, proposed) or next to the scene
    (`.arp-profiles/` beside the .blend, travels with the project)?
