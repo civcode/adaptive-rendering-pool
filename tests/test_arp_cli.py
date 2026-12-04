@@ -43,26 +43,27 @@ class StrictArpCliTests(unittest.TestCase):
         self.assertEqual((b.admission.total_limit, b.threads_per_worker, b.cpu_admission_threshold,
                           b.worker_scale_up_seconds, b.fps), (None, 4, 75, 2, 24))
 
-    def test_gpu_admission_threshold(self):
+    def test_power_admission_threshold(self):
         a, _ = arguments(BASE)
-        self.assertEqual(a.gpu_admission, dict(threshold=90., window=10.))
-        b, _ = arguments(BASE + ['--worker-admission-gpu-threshold-percent', '85'])
-        self.assertEqual(b.gpu_admission['threshold'], 85.)
-        c, _ = arguments(BASE + ['--worker-admission-gpu-threshold-percent', '0'])
-        self.assertIsNone(c.gpu_admission)
+        self.assertEqual(a.power_admission, dict(threshold=.04, window=20., settle=5.))
+        b, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '6'])
+        self.assertAlmostEqual(b.power_admission['threshold'], .06)
+        c, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '0'])
+        self.assertIsNone(c.power_admission)
         for bad in ('-1', '100.5', 'nan'):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
-                arguments(BASE + ['--worker-admission-gpu-threshold-percent', bad])
+                arguments(BASE + ['--worker-admission-power-threshold-percent', bad])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'policy.json'
-            for window, ok in ((30, True), (1, False), (121, False)):
+            for window, settle, ok in ((30, 2, True), (4, 5, False), (121, 5, False), (20, 61, False)):
                 policy = json.loads(POLICY_PATH.read_text())
-                policy['arp'].update(gpu_admission_threshold_percent=80, gpu_admission_window_seconds=window)
+                policy['arp'].update(power_admission_threshold_percent=5, power_admission_window_seconds=window,
+                                     power_admission_settle_seconds=settle)
                 path.write_text(json.dumps(policy))
-                with self.subTest(window=window):
+                with self.subTest(window=window, settle=settle):
                     if ok:
                         d, _ = arguments(BASE + ['--config', str(path)])
-                        self.assertEqual(d.gpu_admission, dict(threshold=80., window=30.))
+                        self.assertEqual(d.power_admission, dict(threshold=.05, window=30., settle=2.))
                     else:
                         with self.assertRaises(SystemExit):
                             arguments(BASE + ['--config', str(path)])

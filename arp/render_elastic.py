@@ -106,9 +106,9 @@ class WorkerAdmission:
         self.retry_after = {}
         self.await_release = set()
         self.telemetry_grace = TELEMETRY_GRACE_SECONDS
-        # Optional render_gpu_gate.GpuUtilizationGate: extra workers on a GPU only while
-        # its filtered utilization is at or below the threshold.
-        self.gpu_gate = None
+        # Optional render_power_gate.PowerStepRule: an extra worker on a GPU stays only
+        # if that GPU's power rises by the threshold.
+        self.power_gate = None
         # Optional render_gpu_gate.StepSchedule (experiments): fixed per-GPU cadence.
         self.step_gate = None
         self.lost_since = {'telemetry': {}, 'eligibility': {}}
@@ -235,7 +235,7 @@ class WorkerAdmission:
             # allocations or changes in another workload's memory usage.
             waiting = [k for k in keys if not live[k].warmed and live[k].idle and not live[k].stopping]
             if waiting and not self.can_warm(b, free[b]):
-                self.good.clear()
+                self.good.pop(b, None)
                 self.until[b] = now + self.cooldown
                 return Decision(retire=tuple(waiting))
             if free[b] < self.reserve_for(b):
@@ -258,12 +258,17 @@ class WorkerAdmission:
         if lost or ineligible:
             self.good.clear()
             return Decision()
-        if any(keys and free[b] < self.reserve_for(b) for b, keys in by_device.items()):
+        # Per GPU: a GPU below its reserve, or with a worker still starting or stopping,
+        # gets no new worker; other GPUs are unaffected (VRAM is per GPU). Exact
+        # layouts keep the global one-start-at-a-time ramp.
+        blocked = {b for b, keys in by_device.items()
+                   if keys and (free[b] < self.reserve_for(b)
+                                or any(not live[k].warmed or live[k].stopping for k in keys))}
+        if self.required and blocked:
             self.good.clear()
             return Decision()
-        if any(not s.warmed or s.stopping for s in live.values()):
-            self.good.clear()
-            return Decision()
+        for b in blocked:
+            self.good.pop(b, None)
         if not pending:
             return Decision()
         if not scale_ready:
@@ -273,14 +278,14 @@ class WorkerAdmission:
         missing = {b: k for b, k in missing.items() if k is not None}
         if not missing:
             return Decision()
-        feasible = [b for b in missing if b in eligible and self.can_start(b, free[b])]
+        feasible = [b for b in missing if b in eligible and b not in blocked and self.can_start(b, free[b])]
         if not feasible and not live:
             return Decision(stop=('no GPU worker fits with required VRAM reserve' if self.optional_devices
                                   else 'no HIP worker fits with required VRAM reserve'))
-        if self.gpu_gate is not None and not self.required:
-            # The first worker on a GPU is not gated; another one only while the GPU
-            # is measurably not saturated by the workers it already has.
-            feasible = [b for b in feasible if not by_device[b] or self.gpu_gate.allows(b, now)]
+        if self.power_gate is not None and not self.required:
+            # The first worker on a GPU is not gated; another one only after a clean
+            # power before-window, outside an open trial and below the GPU's cap.
+            feasible = [b for b in feasible if self.power_gate.may_add(b, len(by_device[b]), now)]
         if self.step_gate is not None and not self.required:
             feasible = [b for b in feasible if not by_device[b] or self.step_gate.allows(b, now)]
         # Avoid starting another persistent process for only a few tail frames,
@@ -296,9 +301,9 @@ class WorkerAdmission:
         else:
             bdf = min(feasible, key=lambda b: (len(by_device[b]), b))
         key = missing[bdf]
-        # Reset stability after a launch. The next decision must use new samples.
+        # Reset stability on that GPU after a launch; other GPUs keep theirs.
         eligible_since = self.good.get(bdf)
-        self.good.clear()
+        self.good.pop(bdf, None)
         return Decision(start=key, eligible_since=eligible_since, decision_time=now)
 
     def dispatch_allowed(self, key, live):
