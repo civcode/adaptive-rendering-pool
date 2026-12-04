@@ -615,6 +615,39 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                               restricted=capacity < logical_cpus))
     cap = opts.threads_per_worker
     window = deque(maxlen=12)
+    cpu_headroom_blocked = 0       # launches withheld because the projected CPU would exceed the gate
+    cpu_headroom_noted = False
+    cpu_round_deferrals = 0
+    last_worker_cpu = None
+
+    def worker_cpu_cores():
+        """Largest mean CPU (cores) of any warm worker over the recent readings, or None.
+
+        Measured from the workers' own /proc CPU time, like the host CPU gate; used to
+        project the load of workers about to start (elastic jobs only).
+        """
+        warm = {k for k, w in workers.items() if w.completed > 0 and w.stop_at is None}
+        totals = {}
+        for reading in window:
+            for k, cores in (reading.get('demand') or {}).items():
+                if k in warm and isinstance(cores, (int, float)) and not isinstance(cores, bool):
+                    totals.setdefault(k, []).append(cores)
+        means = [sum(v) / len(v) for v in totals.values() if len(v) >= 2]
+        return max(means) if means else None
+
+    def projected_cpu(gate, new_workers):
+        """Host CPU percent if `new_workers` more workers (plus those still starting) run."""
+        nonlocal last_worker_cpu
+        per_worker = worker_cpu_cores()
+        if per_worker is not None:
+            last_worker_cpu = per_worker
+        if per_worker is None or gate['average_percent'] is None:
+            return None, per_worker
+        # The gate's 3 s average lags behind recent starts; never project from below
+        # the latest valid sample.
+        base = max(gate['average_percent'], cpu_raw if isinstance(cpu_raw, (int, float)) else 0.)
+        starting_now = sum(w.completed == 0 and w.stop_at is None for w in workers.values())
+        return base + 100. * per_worker * (starting_now + new_workers) / capacity, per_worker
     last_sample = 0.
     workers = {}
     restarts = Counter()
@@ -961,6 +994,22 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                 and admission.next_slot(b, keys) is not None
                                 and admission.can_start(b, read_free(b))):
                             candidates.append(b)
+                    if candidates:
+                        # A round adds one worker to every candidate at once: open it only if
+                        # the host CPU has room for all of them, so identical GPUs stay equal.
+                        gate_now = cpu_gate.observation(time.monotonic())
+                        projection, per_worker = projected_cpu(gate_now, len(candidates))
+                        if gate_now['blocked'] or (projection is not None
+                                                   and projection >= cpu_gate.threshold):
+                            if not cpu_headroom_noted:
+                                cpu_round_deferrals += 1
+                                note('CPU_ROUND_DEFERRED', dict(candidates=candidates, cpu_gate=gate_now,
+                                                                projected_percent=projection,
+                                                                worker_cpu_cores=per_worker))
+                                cpu_headroom_noted = True
+                            candidates = []
+                        else:
+                            cpu_headroom_noted = False
                 was_open = power_gate.round_open
                 verdicts = power_gate.update(time.monotonic(), candidates, counts)
                 if power_gate.round_open and not was_open:
@@ -1254,6 +1303,18 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     if cpu_gate_blocked:
                         note('CPU_ADMISSION_RESUMED', gate)
                         cpu_gate_blocked = False
+                    projection, per_worker = projected_cpu(gate, 1)
+                    if (not admission.required and projection is not None
+                            and projection >= cpu_gate.threshold):
+                        # Room now, but not once this worker (and those still starting) run.
+                        if check_time-last_cpu_gate_log >= .5:
+                            cpu_headroom_blocked += 1
+                            with admission_path.open('a') as telemetry:
+                                telemetry.write(json.dumps(dict(seconds=check_time-started,
+                                    cpu_gate=gate, projected_percent=projection, worker_cpu_cores=per_worker,
+                                    candidate=key, action='cpu-headroom-blocked'), sort_keys=True)+'\n')
+                            last_cpu_gate_log = check_time
+                        continue
                     sharing = sum(w.device.bdf == device.bdf and w.stop_at is None
                                   for k, w in workers.items() if k != key)
                     # Recheck the round at the actual spawn boundary.
@@ -1274,6 +1335,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
                               free_before_launch_bytes=free_before_launch,
                               cpu_gate=gate, cpu_gate_seconds=check_time-started,
+                              cpu_projected_percent=projection, worker_cpu_cores=per_worker,
                               starting_workers=starting,
                               host_available_mib=available, worker_peak_rss_bytes=ram_peak_bytes,
                               eligible_since_seconds=(decision.eligible_since-started
@@ -1461,7 +1523,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                     cpu_admission=dict(window_seconds=cpu_gate.window,
                            max_age_seconds=cpu_gate.max_age, sample_interval_seconds=.5,
                            threshold_percent=cpu_gate.threshold, blocked_episodes=cpu_gate_episodes,
-                           sampled_blocked_decisions=cpu_gate_samples),
+                           sampled_blocked_decisions=cpu_gate_samples,
+                           headroom_blocked_decisions=cpu_headroom_blocked,
+                           round_deferrals=cpu_round_deferrals,
+                           last_worker_cpu_cores=last_worker_cpu),
                     telemetry=str(admission_path) if admission_path.exists() else None,
                     metrics=str(metrics_path) if metrics_path.exists() else None,
                     cpu_samples=str(cpu_samples_path) if cpu_samples_path.exists() else None,
