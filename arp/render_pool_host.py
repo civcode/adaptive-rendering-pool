@@ -236,6 +236,7 @@ class Worker:
     stop_stage: int = 0
     reason: str = ''
     completed: int = 0
+    warm_at: float | None = None  # monotonic time of the first committed frame
     cached_status: dict | None = None
 
     @property
@@ -520,6 +521,8 @@ class RecordCollector:
             if token != worker.lease_token or frame not in ledger.leases.get(worker.key, ()):
                 continue
             ledger.complete(worker.key, record)
+            if not worker.completed:
+                worker.warm_at = time.monotonic()
             worker.completed += 1
             committed.append(frame)
         return committed
@@ -616,29 +619,48 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     cap = opts.threads_per_worker
     window = deque(maxlen=12)
     cpu_headroom_blocked = 0       # launches withheld because the projected CPU would exceed the gate
-    cpu_headroom_noted = False
+    cpu_headroom_noted = None  # candidate set of the last logged round deferral
     cpu_round_deferrals = 0
     last_worker_cpu = None
+    last_steady_cpu = None
 
     def worker_cpu_cores():
-        """Largest mean CPU (cores) of any warm worker over the recent readings, or None.
+        """(cores, steady) for the largest mean CPU of any warm worker, or (None, False).
 
         Measured from the workers' own /proc CPU time, like the host CPU gate; used to
-        project the load of workers about to start (elastic jobs only).
+        project the load of workers about to start (elastic jobs only). Steady readings
+        begin after a worker's first committed frame: scene loading and the first render
+        are a start-up spike, not the per-worker demand. Without steady readings, all
+        readings of warm workers are used (start-up included, so the estimate errs high).
         """
-        warm = {k for k, w in workers.items() if w.completed > 0 and w.stop_at is None}
-        totals = {}
+        warm = {k: w.warm_at for k, w in workers.items() if w.completed > 0 and w.stop_at is None}
+        steady, every = {}, {}
         for reading in window:
+            t, span = reading.get('_t'), reading.get('seconds')
             for k, cores in (reading.get('demand') or {}).items():
-                if k in warm and isinstance(cores, (int, float)) and not isinstance(cores, bool):
-                    totals.setdefault(k, []).append(cores)
-        means = [sum(v) / len(v) for v in totals.values() if len(v) >= 2]
-        return max(means) if means else None
+                if k not in warm or not isinstance(cores, (int, float)) or isinstance(cores, bool):
+                    continue
+                every.setdefault(k, []).append(cores)
+                if (warm[k] is not None and isinstance(t, (int, float)) and isinstance(span, (int, float))
+                        and t - span >= warm[k]):
+                    steady.setdefault(k, []).append(cores)
+        for totals, is_steady in ((steady, True), (every, False)):
+            means = [sum(v) / len(v) for v in totals.values() if len(v) >= 2]
+            if means:
+                return max(means), is_steady
+        return None, False
 
     def projected_cpu(gate, new_workers):
         """Host CPU percent if `new_workers` more workers (plus those still starting) run."""
         nonlocal last_worker_cpu
-        per_worker = worker_cpu_cores()
+        nonlocal last_steady_cpu
+        per_worker, steady = worker_cpu_cores()
+        if steady:
+            last_steady_cpu = per_worker
+        elif last_steady_cpu is not None:
+            # No warm worker has steady readings right now (e.g. all just started):
+            # the last steady estimate of this job beats one that includes start-up.
+            per_worker = last_steady_cpu
         if per_worker is not None:
             last_worker_cpu = per_worker
         if per_worker is None or gate['average_percent'] is None:
@@ -990,7 +1012,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 if not power_gate.round_open and ledger.pending_count:
                     for b, ws in live_by_gpu.items():
                         keys = [w.key for w in ws]
+                        # A capped GPU cannot join a round, so it must not count
+                        # towards the round's CPU projection either.
                         if (ws and all(w.completed > 0 for w in ws) and b in allowed
+                                and not power_gate.capped(b, len(ws))
                                 and admission.next_slot(b, keys) is not None
                                 and admission.can_start(b, read_free(b))):
                             candidates.append(b)
@@ -1001,15 +1026,15 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         projection, per_worker = projected_cpu(gate_now, len(candidates))
                         if gate_now['blocked'] or (projection is not None
                                                    and projection >= cpu_gate.threshold):
-                            if not cpu_headroom_noted:
+                            if cpu_headroom_noted != candidates:
                                 cpu_round_deferrals += 1
                                 note('CPU_ROUND_DEFERRED', dict(candidates=candidates, cpu_gate=gate_now,
                                                                 projected_percent=projection,
                                                                 worker_cpu_cores=per_worker))
-                                cpu_headroom_noted = True
+                                cpu_headroom_noted = list(candidates)
                             candidates = []
                         else:
-                            cpu_headroom_noted = False
+                            cpu_headroom_noted = None
                 was_open = power_gate.round_open
                 verdicts = power_gate.update(time.monotonic(), candidates, counts)
                 if power_gate.round_open and not was_open:
@@ -1208,7 +1233,7 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         sort_keys=True)+'\n')
                 if reading and cpu_gate.valid:
                     if isinstance(reading.get('demand'), dict):
-                        window.append(reading)
+                        window.append(dict(reading, _t=sample_time))
                     cpu_integral += reading['host_busy']/capacity * reading['seconds']
                     cpu_seconds += reading['seconds']
                 if cpu_gate_blocked and not cpu_gate.observation(time.monotonic())['blocked']:
