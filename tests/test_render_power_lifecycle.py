@@ -114,10 +114,10 @@ class PowerLifecycleTests(unittest.TestCase):
                    for w in self.spawned)
 
     def run_pool(self, o, power, frame_seconds=.05, n=1500, process_poll=.02, memory=65536,
-                 rss=lambda process: None):
+                 rss=lambda process: None, gpu_fps=None):
         session = self.root/'session'
         session.mkdir()
-        gpus = {b: TimedGpu(1000.) for b in LAYOUT}
+        gpus = {b: TimedGpu((gpu_fps or {}).get(b, 1000.)) for b in LAYOUT}
 
         def launch(opts, scene, key, device, threads, identity, session, lock_fd, note):
             name = f'w{len(self.spawned)}'
@@ -138,7 +138,7 @@ class PowerLifecycleTests(unittest.TestCase):
         admission = WorkerAdmission(o.gpu_worker_layout, 0, o.worker_vram_reserve_bytes,
                                     dict.fromkeys(LAYOUT, 512 << 20), up=0., down=3., cooldown=0.)
         ledger = Ledger(range(1, n + 1))
-        with patch('arp.render_pool_host.amd_busy_percent', side_effect=lambda bdf: 50.), \
+        with patch('arp.render_pool_host.amd_busy_percent', side_effect=lambda bdf: None), \
              patch('arp.render_pool_host.amd_power_watts', side_effect=lambda bdf: power[bdf](self.warm(bdf))):
             summary = run_pool(o, POLICY, self.root/'scene.blend', 'identity', ledger, session, 0,
                                lambda *v: None, probe=lambda *a: (DEVICES, {}), launch=launch,
@@ -151,11 +151,12 @@ class PowerLifecycleTests(unittest.TestCase):
         return summary['worker_admission']
 
     def test_saturated_gpu_retires_its_second_and_scaling_gpu_stops_after_three(self):
-        # A: power is flat once one worker renders. B: +40 W per worker up to three.
+        # A: the GPU completes at most 10 fps (one 20 fps worker saturates it). B: at most 45 fps.
+        # Power follows the work done (flat on A, +40 W per worker up to three on B).
         power = {A: lambda warm: 100. if warm else 20.,
                  B: lambda warm: 60. + 40. * min(warm, 3)}
-        admission = self.run_pool(options(), power, n=1800)
-        gate = admission['power_admission']
+        admission = self.run_pool(options(), power, n=1800, gpu_fps={A: 10., B: 45.})
+        gate = admission['round_admission']
         self.assertTrue(gate['enabled'])
         self.assertEqual(gate['caps'], {A: 1, B: 3})
         verdicts = {(v['bdf'], v['workers_before']): v for v in gate['verdicts']}
@@ -163,21 +164,30 @@ class PowerLifecycleTests(unittest.TestCase):
         self.assertEqual(verdicts[B, 1]['action'], 'keep')
         self.assertEqual(verdicts[B, 2]['action'], 'keep')
         self.assertEqual(verdicts[B, 3]['action'], 'retire')
-        self.assertAlmostEqual(verdicts[B, 1]['rise'], 140 / 100 - 1)
         self.assertEqual(admission['peak_workers'], {A: 2, B: 4})
+        # Round 1 started both GPUs' second workers together.
+        first_round = gate['rounds'][0]
+        self.assertEqual(sorted(first_round['candidates']), [A, B])
         retired = [e for e in admission['events'] if e['action'] == 'exit' and e['reason'] == 'resource release']
         self.assertEqual(len(retired), 2)
+
+    def test_identical_gpus_grow_in_the_same_rounds(self):
+        power = {b: (lambda warm: 60. + 40. * min(warm, 3)) for b in LAYOUT}
+        admission = self.run_pool(options(), power, n=2000, gpu_fps={A: 45., B: 45.})
+        spawns = {b: [e['seconds'] for e in admission['events'] if e['action'] == 'spawn' and e['bdf'] == b]
+                  for b in LAYOUT}
+        # Extra workers on identical GPUs start together and are measured over the same window.
+        for a_time, b_time in zip(spawns[A][1:3], spawns[B][1:3]):
+            self.assertLess(abs(a_time - b_time), 1.)
+        rounds = admission['round_admission']['rounds']
+        self.assertEqual(sorted(rounds[0]['candidates']), [A, B])
+        self.assertEqual(sorted(rounds[1]['candidates']), [A, B])
 
     def test_disabled_rule_adds_workers_on_a_saturated_gpu(self):
         power = {b: (lambda warm: 100.) for b in LAYOUT}
         admission = self.run_pool(options(power_admission=None), power, n=300)
-        self.assertEqual(admission['power_admission'], dict(enabled=False))
+        self.assertEqual(admission['round_admission'], dict(enabled=False))
         self.assertGreaterEqual(admission['peak_workers'][A], 2)
-
-    def test_missing_power_readings_block_extra_workers_only(self):
-        power = {b: (lambda warm: None) for b in LAYOUT}
-        admission = self.run_pool(options(), power, n=300)
-        self.assertEqual(admission['peak_workers'], {A: 1, B: 1})
 
     def starts_overlap(self, admission):
         """Whether a worker was spawned while a worker on another GPU was still starting."""

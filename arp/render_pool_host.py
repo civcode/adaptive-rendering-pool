@@ -26,7 +26,7 @@ from arp import render_scheduler as rs
 from arp.arp_inputs import BLENDER_READ_ONLY, inspect_scene, prepare_inputs
 from arp.render_elastic import WorkerAdmission, SlotState, hip_free_bytes
 from arp.render_gpu_gate import StepSchedule
-from arp.render_power_gate import PowerStepRule
+from arp.render_power_gate import RoundAdmission
 from arp.render_nvml import NvmlUtilization
 from arp.render_nvidia_telemetry import MIB, query_inventory, snapshot as nvidia_snapshot
 from arp.render_capacity import process_vram_snapshot, capacity_refusal
@@ -576,10 +576,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
     completion_times = []
     worker_runtime = {}
     power_config = getattr(opts, 'power_admission', None)
-    power_gate = (PowerStepRule(power_config['threshold'], power_config['window'], power_config['settle'],
-                                min_samples=power_config.get('min_samples', 10),
-                                util_limit=power_config.get('util_limit', 90.),
-                                min_util_rise=power_config.get('min_util_rise', 2.))
+    power_gate = (RoundAdmission(power_config['threshold'], power_config['window'], power_config['settle'],
+                                 min_samples=power_config.get('min_samples', 10),
+                                 util_limit=power_config.get('util_limit', 90.),
+                                 min_util_rise=power_config.get('min_util_rise', 2.),
+                                 start_timeout=power_config.get('start_timeout', 20.),
+                                 total_fraction=power_config.get('total_fraction', .5))
                   if power_config and not admission.required else None)
     admission.power_gate = power_gate
     rss_probe = rss_probe or process_rss_bytes
@@ -689,6 +691,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                 for frame in new:
                     row = ledger.done[frame]
                     completion_times.append((seconds, row['bdf'], worker.device.backend.upper()))
+                    if power_gate is not None:
+                        finished = row.get('finished_monotonic')
+                        power_gate.completion(row['bdf'], finished if isinstance(finished, (int, float))
+                                              and not isinstance(finished, bool)
+                                              and started <= finished <= time.monotonic() + 1e-3
+                                              else time.monotonic())
                     f.write(json.dumps(dict(seconds=seconds, frame_id=frame,
                         bdf=row['bdf'], backend=worker.device.backend.upper(), worker=worker.name, duration_seconds=row.get('seconds'),
                         threads=row['threads']), sort_keys=True, allow_nan=False)+'\n')
@@ -842,14 +850,30 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
             if power_gate is not None:
                 if not ledger.pending:
                     for v in power_gate.job_tail(time.monotonic()):
-                        event('power-step', None, verdict=v.action, gpu=v.bdf, slot=v.key,
+                        event('round-verdict', None, verdict=v.action, gpu=v.bdf, slot=v.key,
                               trial_worker=v.worker, workers_before=v.workers_before, **v.detail)
-                for v in power_gate.update(time.monotonic()):
+                live_by_gpu = {b: [w for w in workers.values() if w.device.bdf == b and w.stop_at is None]
+                               for b in admission.layout}
+                counts = {b: len(v) for b, v in live_by_gpu.items()}
+                candidates = []
+                if not power_gate.round_open and ledger.pending:
+                    for b, ws in live_by_gpu.items():
+                        keys = [w.key for w in ws]
+                        if (ws and all(w.completed > 0 for w in ws) and b in allowed
+                                and admission.next_slot(b, keys) is not None
+                                and admission.can_start(b, read_free(b))):
+                            candidates.append(b)
+                was_open = power_gate.round_open
+                verdicts = power_gate.update(time.monotonic(), candidates, counts)
+                if power_gate.round_open and not was_open:
+                    r = power_gate.round
+                    event('round-open', None, candidates=r['candidates'], workers=r['counts'],
+                          before_window=r['before_window'],
+                          before={b: {k: m[k] for k in ('fps', 'power', 'util')} for b, m in r['before'].items()})
+                for v in verdicts:
                     trial_worker = workers.get(v.key)
-                    event('power-step', None, verdict=v.action, gpu=v.bdf, slot=v.key, trial_worker=v.worker,
-                          workers_before=v.workers_before, rise=v.rise, before_w=v.before_w,
-                          after_w=v.after_w, basis=v.basis, before_util=v.before_util,
-                          after_util=v.after_util, **v.detail)
+                    event('round-verdict', None, verdict=v.action, gpu=v.bdf, slot=v.key, trial_worker=v.worker,
+                          workers_before=v.workers_before, signal=v.signal, rise=v.rise, **v.detail)
                     if (v.action == 'retire' and trial_worker is not None
                             and trial_worker.name == v.worker and trial_worker.stop_at is None):
                         retire_worker(v.key)
@@ -1134,11 +1158,10 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         cpu_gate_blocked = False
                     sharing = sum(w.device.bdf == device.bdf and w.stop_at is None
                                   for k, w in workers.items() if k != key)
-                    # Recheck the power rule at the actual spawn boundary.
+                    # Recheck the round at the actual spawn boundary.
                     if (power_gate is not None and sharing
                             and not power_gate.may_add(device.bdf, sharing, check_time)):
                         continue
-                    power_before = power_gate.baseline(device.bdf, check_time) if power_gate and sharing else None
                     last_launch[key] = now
                     try:
                         launch_opts = copy(opts)
@@ -1148,12 +1171,12 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                         workers[key] = launch(launch_opts, scene, key, device, cap, identity, session, lock_fd, note)
                         launch_headroom[workers[key].name] = free_before_launch
                         if power_gate is not None and sharing:
-                            power_gate.start_trial(device.bdf, key, workers[key].name, sharing, check_time)
+                            power_gate.started(device.bdf, key, workers[key].name, check_time)
                         event('spawn', workers[key], threads=cap,
                               estimated_worker_bytes=launch_opts.estimate_bytes,
                               free_before_launch_bytes=free_before_launch,
                               cpu_gate=gate, cpu_gate_seconds=check_time-started,
-                              power_before_w=power_before, starting_workers=starting,
+                              starting_workers=starting,
                               host_available_mib=available, worker_peak_rss_bytes=ram_peak_bytes,
                               eligible_since_seconds=(decision.eligible_since-started
                                   if decision.eligible_since is not None else None),
@@ -1331,11 +1354,15 @@ def run_pool(opts, policy, scene, identity, ledger, session, lock_fd, note,
                                      fields='seconds, bdf, percent, power_w, workers, warm_workers, source'),
                     step_schedule=(dict(enabled=True, seconds=step_gate.seconds) if step_gate is not None
                                    else dict(enabled=False)),
-                    power_admission=(dict(enabled=True, threshold=power_gate.threshold,
+                    round_admission=(dict(enabled=True, threshold=power_gate.threshold,
                                           util_limit_percent=power_gate.util_limit,
                                           min_util_rise_points=power_gate.min_util_rise,
                                           window_seconds=power_gate.window, settle_seconds=power_gate.settle,
-                                          min_samples=power_gate.min_samples, caps=dict(power_gate.cap),
+                                          min_samples=power_gate.min_samples, blocks=power_gate.blocks,
+                                          start_timeout_seconds=power_gate.start_timeout,
+                                          total_fraction=power_gate.total_fraction,
+                                          caps=dict(power_gate.cap), growth_stopped=power_gate.stopped,
+                                          rounds=power_gate.rounds,
                                           verdicts=[dict(vars(v)) for v in power_gate.verdicts])
                                      if power_gate is not None else dict(enabled=False)),
                     host_ram=dict(worker_peak_rss_bytes=ram_peak_bytes,
