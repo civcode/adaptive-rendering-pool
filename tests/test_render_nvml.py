@@ -35,6 +35,10 @@ class FakeNvml:
         rates._obj.gpu = value
         return 0
 
+    def nvmlDeviceGetPowerUsage(self, handle, milliwatts):
+        milliwatts._obj.value = 187456
+        return 0
+
     def nvmlShutdown(self):
         self.shutdowns += 1
         return 0
@@ -47,6 +51,7 @@ class NvmlTests(unittest.TestCase):
         self.assertTrue(nvml.available)
         self.assertEqual(nvml.read(N), 63.)
         self.assertIsNone(nvml.read('0000:05:00.0'))
+        self.assertAlmostEqual(nvml.read_power(N), 187.456)
         nvml.close()
         self.assertEqual(lib.shutdowns, 1)
         self.assertFalse(nvml.available)

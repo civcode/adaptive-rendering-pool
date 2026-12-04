@@ -109,6 +109,8 @@ class WorkerAdmission:
         # Optional render_gpu_gate.GpuUtilizationGate: extra workers on a GPU only while
         # its filtered utilization is at or below the threshold.
         self.gpu_gate = None
+        # Optional render_gpu_gate.StepSchedule (experiments): fixed per-GPU cadence.
+        self.step_gate = None
         self.lost_since = {'telemetry': {}, 'eligibility': {}}
 
     def _outage(self, kind, devices, now):
@@ -279,6 +281,8 @@ class WorkerAdmission:
             # The first worker on a GPU is not gated; another one only while the GPU
             # is measurably not saturated by the workers it already has.
             feasible = [b for b in feasible if not by_device[b] or self.gpu_gate.allows(b, now)]
+        if self.step_gate is not None and not self.required:
+            feasible = [b for b in feasible if not by_device[b] or self.step_gate.allows(b, now)]
         # Avoid starting another persistent process for only a few tail frames,
         # unless an explicit exact constraint still needs startup frames.
         if not self.required and live and pending < 2 * (len(live) + 1):

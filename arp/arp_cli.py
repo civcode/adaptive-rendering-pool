@@ -121,6 +121,9 @@ def build_parser():
     safety.add_argument('--worker-admission-gpu-threshold-percent', dest='gpu_admission_threshold', type=finite_float,
                         help='start another worker on a GPU only while its filtered utilization is at or below this '
                              'percent (config default 90; 0 disables). The first worker on a GPU is not gated')
+    safety.add_argument('--worker-step-seconds', dest='worker_step_seconds', type=finite_float,
+                        help='experiments: add another worker on a GPU only this many seconds after its last '
+                             'worker change (usually the previous worker\'s first frame); all guards still apply')
     safety.add_argument('--worker-scale-up-delay-seconds', dest='worker_scale_up_seconds',
                         type=finite_float, help='seconds of stable headroom before launch (config default 5)')
     safety.add_argument('--worker-scale-down-delay-seconds', dest='worker_scale_down_seconds',
@@ -437,6 +440,8 @@ def resolve(a):
                     or value < low or (not inclusive and value == low)
                     or (high is not None and value > high)):
                 raise ValueError(key.replace('_', '-') + ' outside supported finite range')
+    if a.worker_step_seconds is not None and not 0 < a.worker_step_seconds <= 3600:
+        raise ValueError('worker-step-seconds must be within 0..3600 seconds')
     if a.fps is not None and a.fps <= 0:
         raise ValueError('output-fps must be positive')
     a.requested_reserve_bytes = a.worker_vram_reserve_bytes

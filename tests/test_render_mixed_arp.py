@@ -84,6 +84,8 @@ class MixedTests(unittest.TestCase):
                 self.bdfs = set(bdfs)
             def read(self, bdf):
                 return 41. if bdf in self.bdfs else None
+            def read_power(self, bdf):
+                return 123.5 if bdf in self.bdfs else None
             def close(self):
                 closed.append(True)
         h, ledger, s = self.run_mixed(busy={N: 97.}, gate=dict(threshold=90., window=.05), nvml=Nvml)
@@ -94,6 +96,7 @@ class MixedTests(unittest.TestCase):
         nvidia = [r for r in rows if r['bdf'] == N]
         self.assertTrue(nvidia)
         self.assertTrue(all(r['source'] == 'nvml' and r['percent'] == 41. for r in nvidia))  # probe's 97 unused
+        self.assertTrue(all(r['power_w'] == 123.5 and 'workers' in r and 'warm_workers' in r for r in nvidia))
         self.assertEqual(closed, [True])
 
     def test_separate_memory_calibration(self):

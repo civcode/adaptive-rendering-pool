@@ -1,4 +1,4 @@
-"""Read-only NVIDIA GPU utilization through NVML (libnvidia-ml, installed with the driver).
+"""Read-only NVIDIA GPU utilization and power through NVML (libnvidia-ml, installed with the driver).
 
 Same library nvidia-smi uses, called in-process through ctypes, so a reading costs
 microseconds instead of a subprocess. Nothing is installed or configured; if the
@@ -63,6 +63,20 @@ class NvmlUtilization:
         if code != NVML_SUCCESS or not 0 <= rates.gpu <= 100:
             return None
         return float(rates.gpu)
+
+    def read_power(self, bdf):
+        """Board power draw in watts for `bdf` (nvmlDeviceGetPowerUsage, milliwatts), or None."""
+        handle = self.handles.get(bdf)
+        if handle is None:
+            return None
+        milliwatts = ctypes.c_uint()
+        try:
+            code = self.lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(milliwatts))
+        except (OSError, AttributeError, TypeError):
+            return None
+        if code != NVML_SUCCESS:
+            return None
+        return milliwatts.value / 1000.
 
     def close(self):
         lib, self.lib, self.handles = self.lib, None, {}
