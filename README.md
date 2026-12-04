@@ -89,4 +89,8 @@ From the repository root, run `OPENBLAS_NUM_THREADS=1 OMP_PROC_BIND=false python
 
 ## License
 
-No license has been selected. Public visibility does not grant an open-source license.
+Copyright (C) 2026 Christian Roth.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+ARP's worker and scene scanners run inside Blender and use its Python API; Blender asks that such scripts be published under a GPL-compatible license. Renders you produce with ARP are yours and are not covered by this license.
