@@ -45,7 +45,7 @@ class StrictArpCliTests(unittest.TestCase):
 
     def test_power_admission_threshold(self):
         a, _ = arguments(BASE)
-        self.assertEqual(a.power_admission, dict(threshold=.04, window=20., settle=5., util_limit=90., min_util_rise=2.))
+        self.assertEqual(a.power_admission, dict(threshold=.04, window=10., settle=5., util_limit=90., min_util_rise=2.))
         b, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '6'])
         self.assertAlmostEqual(b.power_admission['threshold'], .06)
         c, _ = arguments(BASE + ['--worker-admission-power-threshold-percent', '0'])
