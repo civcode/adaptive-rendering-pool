@@ -16,6 +16,8 @@ from fontTools.ttLib import TTFont
 
 HERE = Path(__file__).resolve().parent
 CORAL, LIME, TEAL, CYAN = '#FB826D', '#A3E635', '#5EEAD4', '#72DDE5'
+AXIS, OFFSET, BOX_H = 191, 39, 58     # GPU blocks sit symmetrically about the core -> output line
+AMD_Y, NV_Y = AXIS - OFFSET, AXIS + OFFSET  # block centres
 
 
 class Fonts:
@@ -83,8 +85,9 @@ def gauge(x, y, color, values, dur):
 def build(fonts):
     t = fonts.text
     queue = 'M133 191H222'
-    to_amd, to_nv = 'M290 191H325V159H364', 'M290 191H325V236H364'
-    from_amd, from_nv = 'M503 159H536V191H571', 'M503 236H536V191H571'
+    to_amd, to_nv = f'M290 191H325V{AMD_Y}H364', f'M290 191H325V{NV_Y}H364'
+    from_amd, from_nv = f'M503 {AMD_Y}H536V191H571', f'M503 {NV_Y}H536V191H571'
+    amd_top, nv_top = AMD_Y - BOX_H // 2, NV_Y - BOX_H // 2
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 366" width="720" height="366" role="img" aria-labelledby="title desc">
 <title id="title">ARP — Adaptive Rendering Pool</title>
 <desc id="desc">Frames flow from a queue into ARP's adaptive core, which distributes them to worker slots on AMD HIP and NVIDIA OptiX GPUs, adds or retires workers from resource feedback, and outputs validated frames.</desc>
@@ -126,10 +129,10 @@ def build(fonts):
 {t('FRAME QUEUE', 82, 258, 10, 'Regular', 1.5, 'middle', '#9EACC0')}
 
 <!-- channels: neutral up to the core's split, vendor colours after it -->
-<path d="M133 191H222M290 191H325V159H364M290 191H325V236H364" fill="none" stroke="#253F52" stroke-width="9" stroke-linecap="round"/>
+<path d="M133 191H222M290 191H325V{AMD_Y}H364M290 191H325V{NV_Y}H364" fill="none" stroke="#253F52" stroke-width="9" stroke-linecap="round"/>
 <path d="M133 191H222M290 191H325" fill="none" stroke="{TEAL}" stroke-width="1.5"/>
-<path d="M325 191V159H364" fill="none" stroke="{CORAL}" stroke-width="1.5"/>
-<path d="M325 191V236H364" fill="none" stroke="{LIME}" stroke-width="1.5"/>
+<path d="M325 191V{AMD_Y}H364" fill="none" stroke="{CORAL}" stroke-width="1.5"/>
+<path d="M325 191V{NV_Y}H364" fill="none" stroke="{LIME}" stroke-width="1.5"/>
 <g class="motion">
 {packets(queue, CYAN, 3, 2.4, size=9)}
 {packets(to_amd, CORAL, 2, 1.6, size=6, shape='circle')}
@@ -144,17 +147,17 @@ def build(fonts):
 {t('ADAPTIVE CORE', 256, 258, 10, 'Regular', 1.5, 'middle', '#8FDCE5')}
 
 <!-- GPUs with worker slots -->
-<rect x="364" y="133" width="139" height="58" rx="6" fill="#121E2C" stroke="{CORAL}" stroke-opacity=".8"/>
-{t('AMD / HIP', 376, 150, 10, 'Bold', .8, 'start', CORAL)}
-{slots(376, 160, CORAL, ('on', 'on', 'adaptive'))}
-{gauge(476, 160, CORAL, (12, 14, 16, 13, 12), 5)}
-<rect x="364" y="210" width="139" height="58" rx="6" fill="#121E2C" stroke="{LIME}" stroke-opacity=".8"/>
-{t('NVIDIA / OPTIX', 376, 227, 10, 'Bold', .8, 'start', LIME)}
-{slots(376, 237, LIME, ('on', 'on', 'on'))}
-{gauge(476, 237, LIME, (14, 15, 13, 15, 14), 4)}
+<rect x="364" y="{amd_top}" width="139" height="{BOX_H}" rx="6" fill="#121E2C" stroke="{CORAL}" stroke-opacity=".8"/>
+{t('AMD / HIP', 376, amd_top + 17, 10, 'Bold', .8, 'start', CORAL)}
+{slots(376, amd_top + 27, CORAL, ('on', 'on', 'adaptive'))}
+{gauge(476, amd_top + 27, CORAL, (12, 14, 16, 13, 12), 5)}
+<rect x="364" y="{nv_top}" width="139" height="{BOX_H}" rx="6" fill="#121E2C" stroke="{LIME}" stroke-opacity=".8"/>
+{t('NVIDIA / OPTIX', 376, nv_top + 17, 10, 'Bold', .8, 'start', LIME)}
+{slots(376, nv_top + 27, LIME, ('on', 'on', 'on'))}
+{gauge(476, nv_top + 27, LIME, (14, 15, 13, 15, 14), 4)}
 
 <!-- output -->
-<path d="M503 159H536V191H571M503 236H536V191" fill="none" stroke="{TEAL}" stroke-width="1.7"/>
+<path d="M503 {AMD_Y}H536V191H571M503 {NV_Y}H536V191" fill="none" stroke="{TEAL}" stroke-width="1.7"/>
 <circle cx="550" cy="191" r="4" fill="{TEAL}"/>
 <g class="motion">
 {packets(from_amd, TEAL, 2, 1.8, size=5, shape='circle')}
@@ -169,10 +172,10 @@ def build(fonts):
 {t('VALIDATED FRAMES', 629, 258, 10, 'Regular', 1, 'middle', '#9EDED5')}
 
 <!-- resource feedback: measured on the GPUs, back into the core -->
-<path class="feedback" d="M435 277V291H256V272" fill="none" stroke="#6597B8" stroke-dasharray="4 5" marker-end="url(#arrow)"/>
+<path class="feedback" d="M435 {nv_top + BOX_H + 9}V291H256V272" fill="none" stroke="#6597B8" stroke-dasharray="4 5" marker-end="url(#arrow)"/>
 {t('RESOURCE FEEDBACK', 347, 307, 9, 'Regular', 2, 'middle', '#829EB4')}
 
-{t('OBSERVE. RENDER. ADAPT.', 360, 340, 16, 'Regular', 3, 'middle', '#E0EAF3')}
+{t('OBSERVE. ADAPT. RENDER.', 360, 340, 16, 'Regular', 3, 'middle', '#E0EAF3')}
 </svg>
 '''
 
