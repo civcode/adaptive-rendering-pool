@@ -157,3 +157,9 @@ so they do not bias the evaluation on real jobs.
    (5, 0 disables). The run still writes a profile, so the next 4 runs use the fresh layout.
 2. Synthetic scenes: not now; revisit once enough real-world data exists.
 3. Order: Phase 0 is implemented after report 0024.
+4. Storage: one JSON file per run (`~/.local/state/arp/dataset/`, schema `arp-run-1`) is the
+   original data, written by ARP. An offline aggregation script rebuilds a SQLite file
+   (`dataset.sqlite`, Python's built-in `sqlite3`) with linked tables (runs, GPUs, workers,
+   rounds, scaling points) from those files whenever needed. The SQLite file is derived and
+   can be deleted at any time; ARP never writes to it, so its table layout can change
+   without touching ARP.
